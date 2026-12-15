@@ -29,6 +29,12 @@ enum class OnlineLibrarySource(
         shortName = "Гутенберг",
         description = "Мировая открытая библиотека в форматах EPUB и TXT",
         host = "gutenberg.org"
+    ),
+    OPDS_CUSTOM(
+        displayName = "Мои OPDS-библиотеки",
+        shortName = "OPDS",
+        description = "Ваши добавленные OPDS-каталоги (Calibre и любые внешние библиотеки)",
+        host = "opds"
     )
 }
 
@@ -41,10 +47,14 @@ data class OnlineBookItem(
     val description: String = "",
     val downloadUrl: String,
     val coverUrl: String? = null,
-    val pageId: Long? = null
-)
+    val pageId: Long? = null,
+    val customSourceName: String? = null
+) {
+    val sourceBadge: String
+        get() = customSourceName ?: source.shortName
+}
 
 data class OnlineSearchResponse(
     val items: List<OnlineBookItem>,
-    val sourceErrors: Map<OnlineLibrarySource, String> = emptyMap()
+    val sourceErrors: Map<String, String> = emptyMap()
 )

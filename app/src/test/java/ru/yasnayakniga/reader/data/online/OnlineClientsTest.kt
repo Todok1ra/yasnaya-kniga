@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.yasnayakniga.reader.data.model.BookChapter
+import ru.yasnayakniga.reader.data.model.BookFormat
 import ru.yasnayakniga.reader.data.parser.Fb2Parser
 
 class OnlineClientsTest {
@@ -87,5 +88,45 @@ class OnlineClientsTest {
         assertEquals(1, chapters.size)
         assertEquals(2, chapters[0].paragraphs.size)
         assertTrue(chapters[0].paragraphs[1].contains("«Толстый и тонкий»"))
+    }
+
+    @Test
+    fun `parses OPDS 1_2 feed entries and prefers FB2 or EPUB download link`() {
+        val opdsXml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <title>Домашняя библиотека</title>
+              <entry>
+                <id>urn:book:42</id>
+                <title>Мастер и Маргарита</title>
+                <author><name>Михаил Булгаков</name></author>
+                <summary>Знаменитый роман.</summary>
+                <link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="/books/42.epub"/>
+                <link rel="http://opds-spec.org/acquisition" type="application/fb2+zip" href="/books/42.fb2.zip"/>
+              </entry>
+            </feed>
+        """.trimIndent()
+
+        val items = OpdsClient.parseEntries(
+            xml = opdsXml,
+            baseUrl = "http://192.168.1.10:8080/opds",
+            catalogName = "Домашняя",
+            catalogId = 1L
+        )
+        assertEquals(1, items.size)
+        assertEquals("Мастер и Маргарита", items[0].title)
+        assertEquals("Михаил Булгаков", items[0].author)
+        assertEquals("FB2", items[0].formatLabel)
+        assertEquals("http://192.168.1.10:8080/books/42.fb2.zip", items[0].downloadUrl)
+        assertEquals("Домашняя", items[0].sourceBadge)
+    }
+
+    @Test
+    fun `detects book formats from magic bytes when URL has no extension`() {
+        val pdfBytes = "%PDF-1.7\n...".toByteArray()
+        assertEquals(BookFormat.PDF, OpdsClient.detectFormatFromLinkOrBytes("https://example.org/get?id=5", pdfBytes))
+
+        val fb2Bytes = "<?xml version=\"1.0\"?><FictionBook>".toByteArray()
+        assertEquals(BookFormat.FB2, OpdsClient.detectFormatFromLinkOrBytes("https://example.org/get?id=6", fb2Bytes))
     }
 }

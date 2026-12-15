@@ -1,5 +1,7 @@
 package ru.yasnayakniga.reader.ui.screens.online
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,11 +24,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -42,18 +50,25 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import ru.yasnayakniga.reader.data.model.OpdsCatalogEntity
 import ru.yasnayakniga.reader.data.online.OnlineBookItem
 import ru.yasnayakniga.reader.data.online.OnlineLibrarySource
 import ru.yasnayakniga.reader.ui.OnlineSearchUiState
 import ru.yasnayakniga.reader.ui.components.FormatBadge
 import ru.yasnayakniga.reader.ui.theme.LocalComfortTokens
+import java.net.URLEncoder
 
 private val quickClassicAuthors = listOf(
     "Чехов",
@@ -71,21 +86,36 @@ private val quickClassicAuthors = listOf(
 @Composable
 fun OnlineLibraryScreen(
     state: OnlineSearchUiState,
+    opdsCatalogs: List<OpdsCatalogEntity>,
     onQueryChange: (String) -> Unit,
     onSelectSource: (OnlineLibrarySource?) -> Unit,
     onSearchSubmit: () -> Unit,
     onQuickAuthorClick: (String) -> Unit,
     onDownloadBook: (OnlineBookItem) -> Unit,
     onOpenDownloadedBook: (Long) -> Unit,
-    onDismissMessage: () -> Unit
+    onDismissMessage: () -> Unit,
+    onAddOpdsCatalog: (String, String) -> Unit,
+    onDeleteOpdsCatalog: (Long) -> Unit,
+    onDownloadByUrl: (String) -> Unit,
+    onScanFolderClick: () -> Unit
 ) {
     val tokens = LocalComfortTokens.current
+    val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
 
-    // Automatically load starter classic recommendations on first visit
+    var showOpdsDialog by remember { mutableStateOf(false) }
+    var showDirectUrlDialog by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) {
         if (!state.hasSearchedOnce && !state.isSearching) {
             onSearchSubmit()
+        }
+    }
+
+    fun openExternalUrl(url: String) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            context.startActivity(intent)
         }
     }
 
@@ -113,7 +143,7 @@ fun OnlineLibraryScreen(
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = "Бесплатные открытые библиотеки — работают в России без VPN",
+                        text = "Открытые библиотеки без VPN, свои OPDS-каталоги и поиск по всему интернету",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -141,7 +171,7 @@ fun OnlineLibraryScreen(
                         }
                     },
                     placeholder = {
-                        Text("Автор или название: Чехов, Каштанка…")
+                        Text("Введите автора или название книги…")
                     },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(
@@ -173,7 +203,54 @@ fun OnlineLibraryScreen(
             }
         }
 
-        // Quick 1-tap classic authors (so seniors don't have to type!)
+        // Extra tools: OPDS catalogs, Direct URL download, Scan Downloads folder
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Дополнительные способы добавить любую книгу",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = { showOpdsDialog = true },
+                        shape = RoundedCornerShape(tokens.buttonCornerRadius),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            if (opdsCatalogs.isEmpty()) "Свои библиотеки (OPDS)"
+                            else "Мои OPDS (${opdsCatalogs.size})"
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = { showDirectUrlDialog = true },
+                        enabled = !state.isDownloadingUrl,
+                        shape = RoundedCornerShape(tokens.buttonCornerRadius),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Скачать по ссылке")
+                    }
+                    FilledTonalButton(
+                        onClick = onScanFolderClick,
+                        shape = RoundedCornerShape(tokens.buttonCornerRadius),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Сканировать Загрузки")
+                    }
+                }
+            }
+        }
+
+        // Quick 1-tap classic authors
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -226,9 +303,12 @@ fun OnlineLibraryScreen(
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                val visibleSources = remember(opdsCatalogs.size) {
+                    OnlineLibrarySource.entries.filter {
+                        it != OnlineLibrarySource.OPDS_CUSTOM || opdsCatalogs.isNotEmpty()
+                    }
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
                         SourceSelectorChip(
                             label = "Все библиотеки",
@@ -236,19 +316,28 @@ fun OnlineLibraryScreen(
                             onClick = { onSelectSource(null) }
                         )
                     }
-                    items(OnlineLibrarySource.entries) { source ->
+                    items(visibleSources) { source ->
                         SourceSelectorChip(
-                            label = source.shortName,
+                            label = if (source == OnlineLibrarySource.OPDS_CUSTOM) {
+                                "Мои OPDS (${opdsCatalogs.size})"
+                            } else {
+                                source.shortName
+                            },
                             selected = state.selectedSource == source,
                             onClick = { onSelectSource(source) }
                         )
                     }
                 }
 
-                // Helpful short description of selected library
                 val sourceHint = state.selectedSource?.let {
-                    "${it.displayName} (${it.host}) — ${it.description}"
-                } ?: "Поиск сразу по 4 открытым библиотекам: iLibrary, Русская Викитека, Библиотека Мошкова (az.lib.ru) и Проект «Гутенберг»."
+                    "${it.displayName} — ${it.description}"
+                } ?: buildString {
+                    append("Поиск по открытым библиотекам: iLibrary, Русская Викитека, Библиотека Мошкова (az.lib.ru), Проект «Гутенберг»")
+                    if (opdsCatalogs.isNotEmpty()) {
+                        append(" и вашим OPDS-каталогам (${opdsCatalogs.size})")
+                    }
+                    append(".")
+                }
                 Text(
                     text = sourceHint,
                     style = MaterialTheme.typography.bodyMedium,
@@ -257,7 +346,7 @@ fun OnlineLibraryScreen(
             }
         }
 
-        // Download success or error banner
+        // Status / Download success banner
         if (!state.message.isNullOrBlank()) {
             item {
                 Surface(
@@ -322,7 +411,7 @@ fun OnlineLibraryScreen(
                     ) {
                         CircularProgressIndicator()
                         Text(
-                            text = "Ищем книги в открытых библиотеках…",
+                            text = "Ищем книги в подключённых библиотеках…",
                             style = MaterialTheme.typography.titleMedium
                         )
                     }
@@ -339,19 +428,15 @@ fun OnlineLibraryScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(22.dp),
+                            .padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "Книги не найдены",
+                            text = "В открытых классических библиотеках не нашлось",
                             style = MaterialTheme.typography.titleLarge
                         )
                         Text(
-                            text = if (state.sourceErrors.isNotEmpty()) {
-                                "Проверьте подключение к интернету или попробуйте выбрать другую библиотеку или более короткий запрос (например, фамилию автора)."
-                            } else {
-                                "Попробуйте ввести фамилию автора (например: Чехов, Пушкин, Толстой) или выберите «Все библиотеки»."
-                            },
+                            text = "Современные книги и новинки часто находятся на Литрес, Author.Today или в ваших OPDS-каталогах. Вы можете найти книгу ниже в один клик!",
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -381,8 +466,296 @@ fun OnlineLibraryScreen(
             }
         }
 
+        // Always-available "Find ANY book across Russian web catalogs (no VPN)" card
+        item {
+            ExternalWebSearchCard(
+                query = state.query,
+                onOpenUrl = ::openExternalUrl,
+                onScanFolderClick = onScanFolderClick
+            )
+        }
+
         item { Spacer(modifier = Modifier.height(16.dp)) }
     }
+
+    if (showOpdsDialog) {
+        OpdsCatalogsDialog(
+            catalogs = opdsCatalogs,
+            onAdd = { name, url -> onAddOpdsCatalog(name, url) },
+            onDelete = onDeleteOpdsCatalog,
+            onDismiss = { showOpdsDialog = false }
+        )
+    }
+
+    if (showDirectUrlDialog) {
+        DirectUrlDownloadDialog(
+            onDownload = { url ->
+                showDirectUrlDialog = false
+                onDownloadByUrl(url)
+            },
+            onDismiss = { showDirectUrlDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun ExternalWebSearchCard(
+    query: String,
+    onOpenUrl: (String) -> Unit,
+    onScanFolderClick: () -> Unit
+) {
+    val tokens = LocalComfortTokens.current
+    val trimmed = query.trim()
+    val encoded = remember(trimmed) {
+        URLEncoder.encode(trimmed.ifBlank { "бесплатные книги" }, "UTF-8")
+    }
+    val yandexEncoded = remember(trimmed) {
+        URLEncoder.encode(
+            if (trimmed.isBlank()) "скачать книги fb2 epub бесплатно"
+            else "$trimmed книга fb2 epub",
+            "UTF-8"
+        )
+    }
+
+    Card(
+        shape = RoundedCornerShape(tokens.cardCornerRadius),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer
+        ),
+        border = BorderStroke(tokens.cardBorderWidth, tokens.cardBorderColor),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = if (trimmed.isBlank()) "Ищете современную книгу или новинку?"
+                else "Искать «$trimmed» в других каталогах",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Эти сайты работают в России без VPN. После скачивания файла (FB2, EPUB, TXT или PDF) просто нажмите на него — или нажмите «Сканировать Загрузки».",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.88f)
+            )
+
+            Button(
+                onClick = { onOpenUrl("https://www.litres.ru/search/?q=$encoded") },
+                shape = RoundedCornerShape(tokens.buttonCornerRadius),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Найти на Литрес (litres.ru)", fontWeight = FontWeight.Bold)
+            }
+
+            OutlinedButton(
+                onClick = { onOpenUrl("https://author.today/search?category=works&q=$encoded") },
+                shape = RoundedCornerShape(tokens.buttonCornerRadius),
+                border = BorderStroke(tokens.cardBorderWidth, tokens.cardBorderColor),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Найти на Author.Today (современные книги)")
+            }
+
+            OutlinedButton(
+                onClick = { onOpenUrl("https://ya.ru/search/?text=$yandexEncoded") },
+                shape = RoundedCornerShape(tokens.buttonCornerRadius),
+                border = BorderStroke(tokens.cardBorderWidth, tokens.cardBorderColor),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp)
+            ) {
+                Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Найти книгу в Яндексе (весь интернет)")
+            }
+
+            TextButton(
+                onClick = onScanFolderClick,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+            ) {
+                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Уже скачали? Добавить из папки Загрузки", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun OpdsCatalogsDialog(
+    catalogs: List<OpdsCatalogEntity>,
+    onAdd: (String, String) -> Unit,
+    onDelete: (Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val tokens = LocalComfortTokens.current
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Свои OPDS-библиотеки",
+                style = MaterialTheme.typography.headlineSmall
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Вы можете подключить любой OPDS-каталог (например, домашнюю библиотеку Calibre или внешний каталог по адресу). После добавления поиск в приложении будет идти и по нему.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Название (например: Моя библиотека)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("Адрес OPDS (например: http://.../opds)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = {
+                        if (name.isNotBlank() && url.isNotBlank()) {
+                            onAdd(name, url)
+                            name = ""
+                            url = ""
+                        }
+                    },
+                    enabled = name.isNotBlank() && url.isNotBlank(),
+                    shape = RoundedCornerShape(tokens.buttonCornerRadius),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) {
+                    Text("Добавить библиотеку")
+                }
+
+                if (catalogs.isNotEmpty()) {
+                    Text(
+                        text = "Подключённые каталоги:",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    catalogs.forEach { cat ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = cat.name,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = cat.url,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(onClick = { onDelete(cat.id) }) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Удалить каталог")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            OutlinedButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Закрыть")
+            }
+        }
+    )
+}
+
+@Composable
+private fun DirectUrlDownloadDialog(
+    onDownload: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val tokens = LocalComfortTokens.current
+    var url by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Скачать книгу по ссылке",
+                style = MaterialTheme.typography.headlineSmall
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Вставьте прямую ссылку на файл FB2, EPUB, TXT или PDF (или ссылку на книгу с ilibrary.ru / az.lib.ru):",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("https://...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onDownload(url) },
+                enabled = url.trim().length >= 8,
+                shape = RoundedCornerShape(tokens.buttonCornerRadius),
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Скачать")
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Отмена")
+            }
+        }
+    )
 }
 
 @Composable
@@ -439,7 +812,7 @@ private fun OnlineBookCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FormatBadge(formatName = item.source.shortName)
+                FormatBadge(formatName = item.sourceBadge)
                 FormatBadge(formatName = item.formatLabel)
             }
 

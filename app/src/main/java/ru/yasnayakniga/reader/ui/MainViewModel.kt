@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import ru.yasnayakniga.reader.data.model.BookEntity
+import ru.yasnayakniga.reader.data.model.OpdsCatalogEntity
 import ru.yasnayakniga.reader.data.online.OnlineBookItem
 import ru.yasnayakniga.reader.data.online.OnlineCatalogRepository
 import ru.yasnayakniga.reader.data.online.OnlineLibrarySource
@@ -29,8 +30,9 @@ data class OnlineSearchUiState(
     val isSearching: Boolean = false,
     val hasSearchedOnce: Boolean = false,
     val results: List<OnlineBookItem> = emptyList(),
-    val sourceErrors: Map<OnlineLibrarySource, String> = emptyMap(),
+    val sourceErrors: Map<String, String> = emptyMap(),
     val downloadingItemId: String? = null,
+    val isDownloadingUrl: Boolean = false,
     val downloadedBookIds: Map<String, Long> = emptyMap(),
     val message: String? = null,
     val lastDownloadedBookId: Long? = null
@@ -47,6 +49,9 @@ class MainViewModel(
 
     val settings: StateFlow<ReaderSettings> = settingsRepository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ReaderSettings())
+
+    val opdsCatalogs: StateFlow<List<OpdsCatalogEntity>> = onlineCatalogRepository.observeOpdsCatalogs()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
@@ -166,6 +171,82 @@ class MainViewModel(
 
     fun clearOnlineMessage() {
         _onlineState.update { it.copy(message = null, lastDownloadedBookId = null) }
+    }
+
+    fun addOpdsCatalog(name: String, url: String) {
+        viewModelScope.launch {
+            onlineCatalogRepository.addOpdsCatalog(name, url)
+                .onSuccess {
+                    _onlineState.update {
+                        it.copy(message = "Библиотека «${name.trim()}» добавлена! Теперь поиск идёт и по ней.")
+                    }
+                    searchOnline()
+                }
+                .onFailure { err ->
+                    _onlineState.update {
+                        it.copy(message = err.message ?: "Не удалось добавить OPDS-библиотеку.")
+                    }
+                }
+        }
+    }
+
+    fun deleteOpdsCatalog(id: Long) {
+        viewModelScope.launch {
+            onlineCatalogRepository.deleteOpdsCatalog(id)
+        }
+    }
+
+    fun downloadBookByDirectUrl(url: String) {
+        viewModelScope.launch {
+            _onlineState.update {
+                it.copy(
+                    isDownloadingUrl = true,
+                    message = "Скачиваем книгу по ссылке…",
+                    lastDownloadedBookId = null
+                )
+            }
+            onlineCatalogRepository.downloadFromDirectUrl(url)
+                .onSuccess { saved ->
+                    _onlineState.update {
+                        it.copy(
+                            isDownloadingUrl = false,
+                            message = "Книга «${saved.title}» загружена по ссылке и добавлена в библиотеку!",
+                            lastDownloadedBookId = saved.id
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _onlineState.update {
+                        it.copy(
+                            isDownloadingUrl = false,
+                            message = "Не удалось скачать по ссылке: ${err.message ?: "проверьте адрес файла."}",
+                            lastDownloadedBookId = null
+                        )
+                    }
+                }
+        }
+    }
+
+    fun importBooksFromFolder(treeUri: Uri) {
+        viewModelScope.launch {
+            _statusMessage.value = "Ищем книги в выбранной папке…"
+            _onlineState.update { it.copy(message = "Ищем книги в выбранной папке…") }
+            libraryRepository.importBooksFromFolder(treeUri)
+                .onSuccess { count ->
+                    val msg = if (count > 0) {
+                        "Найдено и добавлено книг из папки: $count!"
+                    } else {
+                        "В выбранной папке не найдено файлов FB2, EPUB, TXT или PDF."
+                    }
+                    _statusMessage.value = msg
+                    _onlineState.update { it.copy(message = msg) }
+                }
+                .onFailure { err ->
+                    val msg = "Не удалось прочитать папку: ${err.message ?: "попробуйте выбрать другую."}"
+                    _statusMessage.value = msg
+                    _onlineState.update { it.copy(message = msg) }
+                }
+        }
     }
 
     // --- Comfort & Reader Settings ---

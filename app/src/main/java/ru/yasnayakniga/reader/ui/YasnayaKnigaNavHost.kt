@@ -66,6 +66,7 @@ fun YasnayaKnigaRoot(
     val settings by viewModel.settings.collectAsState()
     val statusMessage by viewModel.statusMessage.collectAsState()
     val onlineState by viewModel.onlineState.collectAsState()
+    val opdsCatalogs by viewModel.opdsCatalogs.collectAsState()
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: MainTab.LIBRARY.route
@@ -89,6 +90,14 @@ fun YasnayaKnigaRoot(
     ) { uri: Uri? ->
         if (uri != null) {
             viewModel.importBook(uri)
+        }
+    }
+
+    val folderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri: Uri? ->
+        if (treeUri != null) {
+            viewModel.importBooksFromFolder(treeUri)
         }
     }
 
@@ -165,13 +174,18 @@ fun YasnayaKnigaRoot(
                 composable(MainTab.ONLINE.route) {
                     OnlineLibraryScreen(
                         state = onlineState,
+                        opdsCatalogs = opdsCatalogs,
                         onQueryChange = viewModel::updateOnlineQuery,
                         onSelectSource = viewModel::selectOnlineSource,
                         onSearchSubmit = viewModel::searchOnline,
                         onQuickAuthorClick = viewModel::quickSearchAuthor,
                         onDownloadBook = viewModel::downloadOnlineBook,
                         onOpenDownloadedBook = { bookId -> navController.navigate("reader/$bookId") },
-                        onDismissMessage = viewModel::clearOnlineMessage
+                        onDismissMessage = viewModel::clearOnlineMessage,
+                        onAddOpdsCatalog = viewModel::addOpdsCatalog,
+                        onDeleteOpdsCatalog = viewModel::deleteOpdsCatalog,
+                        onDownloadByUrl = viewModel::downloadBookByDirectUrl,
+                        onScanFolderClick = { folderPicker.launch(null) }
                     )
                 }
 

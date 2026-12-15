@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -175,6 +176,61 @@ class LibraryRepository(
 
             val id = bookDao.insertBook(entity)
             entity.copy(id = id)
+        }
+    }
+
+    suspend fun importBooksFromFolder(treeUri: Uri): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val existingTitles = mutableSetOf<String>()
+            // Collect current book titles via lightweight scan
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val discoveredUris = mutableListOf<Pair<Uri, String>>()
+            collectBookFilesInTree(treeUri, rootDocId, depth = 0, out = discoveredUris)
+
+            var importedCount = 0
+            for ((fileUri, fileName) in discoveredUris) {
+                if (importedCount >= 30) break
+                val normalized = fileName.lowercase()
+                if (!existingTitles.add(normalized)) continue
+                val res = importBookFromUri(fileUri)
+                if (res.isSuccess) {
+                    importedCount++
+                }
+            }
+            importedCount
+        }
+    }
+
+    private fun collectBookFilesInTree(
+        treeUri: Uri,
+        parentDocId: String,
+        depth: Int,
+        out: MutableList<Pair<Uri, String>>
+    ) {
+        if (depth > 2 || out.size >= 40) return
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        )
+        context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+
+            while (cursor.moveToNext() && out.size < 40) {
+                val docId = if (idIdx >= 0) cursor.getString(idIdx) else continue
+                val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+                val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx).orEmpty() else ""
+
+                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    collectBookFilesInTree(treeUri, docId, depth + 1, out)
+                } else if (detectFormat(name, mime) != null) {
+                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    out.add(docUri to name)
+                }
+            }
         }
     }
 

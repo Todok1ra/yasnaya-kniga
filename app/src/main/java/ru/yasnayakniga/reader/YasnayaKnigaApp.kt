@@ -29,6 +29,9 @@ class YasnayaKnigaApp : Application() {
             bookmarkDao = database.bookmarkDao()
         )
         settingsRepository = SettingsRepository(this)
-        onlineCatalogRepository = OnlineCatalogRepository(libraryRepository)
+        onlineCatalogRepository = OnlineCatalogRepository(
+            libraryRepository = libraryRepository,
+            opdsCatalogDao = database.opdsCatalogDao()
+        )
     }
 }

@@ -1,8 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
-    <!-- Allow HTTP strictly for az.lib.ru and lib.ru which serve Russian classics over HTTP -->
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="true">lib.ru</domain>
-    </domain-config>
+    <!-- Allows HTTP for az.lib.ru, local Calibre servers, and user-added OPDS catalogs -->
+    <base-config cleartextTrafficPermitted="true" />
 </network-security-config>
