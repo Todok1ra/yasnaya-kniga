@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -39,6 +40,7 @@ import ru.yasnayakniga.reader.ui.theme.LocalComfortTokens
 fun HelpScreen(
     guideBookId: Long?,
     onOpenGuideBook: (Long) -> Unit,
+    onOpenOnlineSearch: () -> Unit,
     onOpenAppearance: () -> Unit
 ) {
     val tokens = LocalComfortTokens.current
@@ -80,6 +82,14 @@ fun HelpScreen(
 
         item {
             HelpTipCard(
+                icon = Icons.Rounded.CloudDownload,
+                title = "Как искать книги в интернете без VPN",
+                body = "Откройте вкладку «Интернет» внизу экрана. Вы можете нажать на имя популярного автора (Чехов, Пушкин, Толстой и др.) или ввести своё название. Доступны 4 бесплатные библиотеки: Русская Викитека, iLibrary, Библиотека Мошкова (az.lib.ru) и Проект «Гутенберг». После скачивания книга останется на телефоне и будет открываться без интернета."
+            )
+        }
+
+        item {
+            HelpTipCard(
                 icon = Icons.Rounded.AddCircleOutline,
                 title = "Как добавить свою книгу",
                 body = "На вкладке «Библиотека» нажмите большую кнопку «Добавить книгу с телефона» и выберите нужный файл в формате FB2, EPUB, TXT или PDF. Книга сохранится в библиотеке."
@@ -108,6 +118,20 @@ fun HelpScreen(
                 title = "Закладки и сохранение места",
                 body = "Приложение само запоминает, где вы остановились. А если хочется отметить любимое место, нажмите «Закладка» в верхней части экрана — потом к нему легко вернуться через список «Закладки»."
             )
+        }
+
+        item {
+            Button(
+                onClick = onOpenOnlineSearch,
+                shape = RoundedCornerShape(tokens.buttonCornerRadius),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 54.dp)
+            ) {
+                Icon(Icons.Rounded.CloudDownload, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Открыть поиск книг в интернете")
+            }
         }
 
         item {

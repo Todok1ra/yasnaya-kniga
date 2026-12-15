@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -62,6 +63,7 @@ fun LibraryScreen(
     onDismissStatus: () -> Unit,
     onOpenBook: (Long) -> Unit,
     onImportBookClick: () -> Unit,
+    onOpenOnlineSearchClick: () -> Unit,
     onDeleteBook: (BookEntity) -> Unit,
     onOpenAppearanceClick: () -> Unit
 ) {
@@ -164,6 +166,47 @@ fun LibraryScreen(
                     book = continueBook,
                     onContinueClick = { onOpenBook(continueBook.id) }
                 )
+            }
+        }
+
+        // Large, crystal-clear "Find books online (no VPN)" button
+        item {
+            Card(
+                onClick = onOpenOnlineSearchClick,
+                shape = RoundedCornerShape(tokens.cardCornerRadius),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer
+                ),
+                border = BorderStroke(tokens.cardBorderWidth, tokens.cardBorderColor),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CloudDownload,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(34.dp)
+                    )
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Найти книги в интернете",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Викитека, iLibrary, Lib.ru, Гутенберг — без VPN",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                }
             }
         }
 

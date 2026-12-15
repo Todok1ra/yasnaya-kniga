@@ -131,6 +131,53 @@ class LibraryRepository(
         }
     }
 
+    suspend fun importDownloadedBook(
+        bytes: ByteArray,
+        format: BookFormat,
+        fallbackTitle: String,
+        fallbackAuthor: String,
+        coverBytesOverride: ByteArray? = null
+    ): Result<BookEntity> = withContext(Dispatchers.IO) {
+        runCatching {
+            val localFile = File(booksDir, "${UUID.randomUUID()}.${format.extension}")
+            localFile.writeBytes(bytes)
+
+            val entity = if (format == BookFormat.PDF) {
+                val pageCount = countPdfPages(localFile)
+                BookEntity(
+                    title = fallbackTitle,
+                    author = fallbackAuthor.ifBlank { "Документ PDF" },
+                    format = BookFormat.PDF.name,
+                    filePath = localFile.absolutePath,
+                    totalChapters = pageCount,
+                    totalPages = pageCount,
+                    addedAt = System.currentTimeMillis()
+                )
+            } else {
+                val parsed = BookParserFacade.parseTextBook(localFile, format, fallbackTitle)
+                val coverPath = saveCoverBytes(parsed.coverBytes ?: coverBytesOverride)
+                BookEntity(
+                    title = parsed.title.ifBlank { fallbackTitle },
+                    author = if (parsed.author.isBlank() || parsed.author == "Автор не указан") {
+                        fallbackAuthor.ifBlank { "Автор не указан" }
+                    } else {
+                        parsed.author
+                    },
+                    format = format.name,
+                    filePath = localFile.absolutePath,
+                    coverPath = coverPath,
+                    annotation = parsed.annotation,
+                    totalChapters = parsed.chapters.size.coerceAtLeast(1),
+                    totalPages = parsed.chapters.size.coerceAtLeast(1),
+                    addedAt = System.currentTimeMillis()
+                )
+            }
+
+            val id = bookDao.insertBook(entity)
+            entity.copy(id = id)
+        }
+    }
+
     suspend fun loadParsedTextBook(book: BookEntity): Result<ParsedBook> = withContext(Dispatchers.IO) {
         runCatching {
             val file = File(book.filePath)

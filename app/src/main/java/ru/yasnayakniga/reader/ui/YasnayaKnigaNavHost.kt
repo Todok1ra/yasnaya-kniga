@@ -4,12 +4,14 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -24,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -35,6 +38,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import ru.yasnayakniga.reader.ui.screens.appearance.AppearanceScreen
 import ru.yasnayakniga.reader.ui.screens.help.HelpScreen
 import ru.yasnayakniga.reader.ui.screens.library.LibraryScreen
+import ru.yasnayakniga.reader.ui.screens.online.OnlineLibraryScreen
 import ru.yasnayakniga.reader.ui.screens.reader.ReaderScreen
 import ru.yasnayakniga.reader.ui.screens.reader.VolumePageDirection
 
@@ -43,8 +47,9 @@ private enum class MainTab(
     val label: String,
     val icon: ImageVector
 ) {
-    LIBRARY("library", "Библиотека", Icons.Rounded.AutoStories),
-    APPEARANCE("appearance", "Оформление", Icons.Rounded.Palette),
+    LIBRARY("library", "Книги", Icons.Rounded.AutoStories),
+    ONLINE("online", "Интернет", Icons.Rounded.CloudDownload),
+    APPEARANCE("appearance", "Вид", Icons.Rounded.Palette),
     HELP("help", "Помощь", Icons.AutoMirrored.Rounded.HelpOutline)
 }
 
@@ -60,6 +65,7 @@ fun YasnayaKnigaRoot(
     val books by viewModel.books.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val statusMessage by viewModel.statusMessage.collectAsState()
+    val onlineState by viewModel.onlineState.collectAsState()
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: MainTab.LIBRARY.route
@@ -86,6 +92,16 @@ fun YasnayaKnigaRoot(
         }
     }
 
+    fun navigateToTab(tab: MainTab) {
+        if (currentRoute != tab.route) {
+            navController.navigate(tab.route) {
+                popUpTo(MainTab.LIBRARY.route) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+
     val showBottomBar = !isReaderRoute
 
     Scaffold(
@@ -99,15 +115,7 @@ fun YasnayaKnigaRoot(
                         val selected = currentRoute == tab.route
                         NavigationBarItem(
                             selected = selected,
-                            onClick = {
-                                if (!selected) {
-                                    navController.navigate(tab.route) {
-                                        popUpTo(MainTab.LIBRARY.route) { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                }
-                            },
+                            onClick = { navigateToTab(tab) },
                             icon = {
                                 Icon(
                                     imageVector = tab.icon,
@@ -118,6 +126,8 @@ fun YasnayaKnigaRoot(
                             label = {
                                 Text(
                                     text = tab.label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                 )
                             }
@@ -130,7 +140,7 @@ fun YasnayaKnigaRoot(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(if (showBottomBar) innerPadding else androidx.compose.foundation.layout.PaddingValues(0.dp))
+                .padding(if (showBottomBar) innerPadding else PaddingValues(0.dp))
         ) {
             NavHost(
                 navController = navController,
@@ -146,14 +156,22 @@ fun YasnayaKnigaRoot(
                         onImportBookClick = {
                             documentPicker.launch(arrayOf("*/*"))
                         },
+                        onOpenOnlineSearchClick = { navigateToTab(MainTab.ONLINE) },
                         onDeleteBook = { book -> viewModel.deleteBook(book) },
-                        onOpenAppearanceClick = {
-                            navController.navigate(MainTab.APPEARANCE.route) {
-                                popUpTo(MainTab.LIBRARY.route) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        }
+                        onOpenAppearanceClick = { navigateToTab(MainTab.APPEARANCE) }
+                    )
+                }
+
+                composable(MainTab.ONLINE.route) {
+                    OnlineLibraryScreen(
+                        state = onlineState,
+                        onQueryChange = viewModel::updateOnlineQuery,
+                        onSelectSource = viewModel::selectOnlineSource,
+                        onSearchSubmit = viewModel::searchOnline,
+                        onQuickAuthorClick = viewModel::quickSearchAuthor,
+                        onDownloadBook = viewModel::downloadOnlineBook,
+                        onOpenDownloadedBook = { bookId -> navController.navigate("reader/$bookId") },
+                        onDismissMessage = viewModel::clearOnlineMessage
                     )
                 }
 
@@ -178,13 +196,8 @@ fun YasnayaKnigaRoot(
                     HelpScreen(
                         guideBookId = guideBook?.id,
                         onOpenGuideBook = { bookId -> navController.navigate("reader/$bookId") },
-                        onOpenAppearance = {
-                            navController.navigate(MainTab.APPEARANCE.route) {
-                                popUpTo(MainTab.LIBRARY.route) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        }
+                        onOpenOnlineSearch = { navigateToTab(MainTab.ONLINE) },
+                        onOpenAppearance = { navigateToTab(MainTab.APPEARANCE) }
                     )
                 }
 

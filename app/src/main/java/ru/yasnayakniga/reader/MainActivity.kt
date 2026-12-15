@@ -25,7 +25,11 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels {
         val app = application as YasnayaKnigaApp
-        MainViewModel.Factory(app.libraryRepository, app.settingsRepository)
+        MainViewModel.Factory(
+            app.libraryRepository,
+            app.settingsRepository,
+            app.onlineCatalogRepository
+        )
     }
 
     private var pendingIncomingUri by mutableStateOf<Uri?>(null)
