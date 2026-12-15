@@ -153,4 +153,23 @@ class OnlineClientsTest {
         assertEquals("http://lib.ru/PROZA/ABRAMOW/abramov_dom.txt", items[0].downloadUrl)
         assertEquals("Lib.ru", items[0].sourceBadge)
     }
+
+    @Test
+    fun `parses iLibrary live search results and normalizes page link`() {
+        val searchHtml = """
+            <div>
+              <a href="/text/11/p.1/index.html"><b>Война</b> <b>и</b> <b>мир</b></a>
+              <a href="/author/tolstoy/index.html">Л. Н. Толстой</a>
+            </div>
+            <div>
+              <a href="/text/1146/p.2/index.html#p3"><b>Каштанка</b></a>
+            </div>
+        """.trimIndent()
+        val items = ILibraryClient.parseSearchPageResults(searchHtml, 10)
+        assertEquals(2, items.size)
+        assertEquals("Война и мир", items[0].title)
+        assertEquals("Л. Н. Толстой", items[0].author)
+        assertEquals("https://ilibrary.ru/text/11/p.1/index.html", items[0].downloadUrl)
+        assertEquals("https://ilibrary.ru/text/1146/p.1/index.html", items[1].downloadUrl)
+    }
 }

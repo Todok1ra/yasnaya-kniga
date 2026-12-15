@@ -25,6 +25,7 @@ object LibRuMainClient {
 
     private const val BASE_URL = "http://lib.ru"
     private val KOI8_R: Charset = Charset.forName("KOI8-R")
+    private val dirBooksCache = java.util.concurrent.ConcurrentHashMap<String, List<OnlineBookItem>>()
 
     private val skippedTopDirs = setOf(
         "/", "/PROZA/", "/INPROZ/", "/POEZIQ/", "/RUFANT/", "/INOFANT/",
@@ -83,11 +84,13 @@ object LibRuMainClient {
     internal fun parseGrepSearchAndResolve(html: String, query: String, limit: Int): List<OnlineBookItem> {
         val results = mutableListOf<OnlineBookItem>()
 
-        // Slice strictly after the header navigation bar so /Forum/, /HITPARAD/, etc. are never picked up
-        val bodyStart = listOf("<b>1.", "<ol>", "<ul>", "<li>")
-            .map { html.indexOf(it, ignoreCase = true) }
-            .filter { it >= 0 }
-            .minOrNull() ?: 0
+        val bodyStart = html.indexOf("<b>1.", ignoreCase = true)
+            .takeIf { it >= 0 }
+            ?: listOf("<ol>", "<ul>", "<li>")
+                .map { html.indexOf(it, ignoreCase = true) }
+                .filter { it >= 0 }
+                .minOrNull()
+            ?: 0
         val searchBody = html.substring(bodyStart)
 
         // 1. Direct .txt book links found in GrepSearch
@@ -150,12 +153,17 @@ object LibRuMainClient {
         for ((dirPath, dirLabel) in candidateDirs) {
             val works = runCatching { fetchBooksInDirectory(dirPath, dirLabel) }.getOrDefault(emptyList())
             val prioritized = if (queryTokens.isEmpty()) {
-                works
+                works.take(10)
             } else {
-                val matched = works.filter { w ->
-                    queryTokens.any { tok -> w.title.lowercase().contains(tok) }
+                // Score EVERY book in the author's full directory (never truncate before matching!)
+                val scored = works.sortedByDescending { w ->
+                    val t = w.title.lowercase()
+                    var score = 0
+                    if (t.contains(query.lowercase())) score += 100
+                    score += queryTokens.count { tok -> t.contains(tok) } * 20
+                    score
                 }
-                if (matched.isNotEmpty()) matched + works else works
+                scored.take(10)
             }
             for (book in prioritized) {
                 if (results.size >= limit) break
@@ -178,6 +186,7 @@ object LibRuMainClient {
     }
 
     private fun fetchBooksInDirectory(dirPath: String, authorNameOverride: String?): List<OnlineBookItem> {
+        dirBooksCache[dirPath]?.let { return it }
         val dirUrl = "$BASE_URL$dirPath"
         val html = HttpHelper.getStringAutoCharset(dirUrl, KOI8_R)
 
@@ -191,7 +200,7 @@ object LibRuMainClient {
             """<a[^>]+href=([^>\s"'<>]+\.txt)[^>]*><b>(.*?)</b></a>""",
             RegexOption.IGNORE_CASE
         )
-        return bookRegex.findAll(html)
+        val allBooks = bookRegex.findAll(html)
             .mapNotNull { m ->
                 val href = m.groupValues[1].trim()
                 val title = cleanHtmlLabel(m.groupValues[2])
@@ -218,8 +227,11 @@ object LibRuMainClient {
                 )
             }
             .distinctBy { it.downloadUrl }
-            .take(12)
             .toList()
+        if (allBooks.isNotEmpty()) {
+            dirBooksCache[dirPath] = allBooks
+        }
+        return allBooks
     }
 
     fun downloadAsFb2(item: OnlineBookItem): ByteArray {

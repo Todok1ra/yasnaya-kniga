@@ -3,6 +3,7 @@ package ru.yasnayakniga.reader.data.online
 import ru.yasnayakniga.reader.data.model.BookChapter
 import ru.yasnayakniga.reader.data.parser.EpubParser
 import java.nio.charset.Charset
+import java.util.concurrent.ConcurrentHashMap
 
 object ILibraryClient {
 
@@ -14,7 +15,7 @@ object ILibraryClient {
     @Volatile
     private var cachedAuthors: List<AuthorEntry>? = null
 
-    private val worksCache = java.util.concurrent.ConcurrentHashMap<String, List<OnlineBookItem>>()
+    private val worksCache = ConcurrentHashMap<String, List<OnlineBookItem>>()
 
     private fun loadAuthors(): List<AuthorEntry> {
         cachedAuthors?.let { return it }
@@ -34,65 +35,103 @@ object ILibraryClient {
         return authors
     }
 
-    fun search(query: String, limit: Int = 12): List<OnlineBookItem> {
-        val q = query.trim().lowercase()
-        val authors = loadAuthors()
+    fun search(query: String, limit: Int = 14): List<OnlineBookItem> {
+        val trimmed = query.trim()
+        val q = trimmed.lowercase()
 
-        // Match authors directly by name
-        val matchedAuthors = if (q.isBlank()) {
-            authors.filter {
-                it.slug in setOf("chekhov", "pushkin")
-            }.take(2)
-        } else {
-            val tokens = q.split(Regex("\\s+")).filter { it.length >= 2 }
-            authors.filter { author ->
-                val lowerName = author.displayName.lowercase()
-                tokens.any { tok -> lowerName.contains(tok) }
-            }.take(2)
+        if (q.isBlank()) {
+            val authors = loadAuthors()
+            val starters = authors.filter { it.slug in setOf("chekhov", "pushkin", "tolstoy") }.take(2)
+            return starters.flatMap { fetchAuthorWorks(it).take(5) }.take(limit)
         }
 
         val results = mutableListOf<OnlineBookItem>()
 
-        if (matchedAuthors.isNotEmpty()) {
-            for (author in matchedAuthors) {
-                val works = fetchAuthorWorks(author)
-                val filtered = if (q.isBlank()) {
-                    works.take(6)
-                } else {
-                    val tokens = q.split(Regex("\\s+")).filter { it.length >= 2 }
-                    val authorNameLower = author.displayName.lowercase()
-                    val titleTokens = tokens.filter { !authorNameLower.contains(it) }
-                    if (titleTokens.isEmpty()) {
+        // 1. Live full-site search via ilibrary.ru/search.phtml?q=<CP1251> (covers ALL 86 authors & thousands of works!)
+        runCatching {
+            val encoded = encodeCp1251Url(trimmed)
+            val searchHtml = HttpHelper.getString("$BASE_URL/search.phtml?q=$encoded", CP1251)
+            results.addAll(parseSearchPageResults(searchHtml, limit))
+        }
+
+        // 2. Also check direct author match if user typed an author name (e.g. "Чехов", "Толстой")
+        if (results.size < limit) {
+            runCatching {
+                val authors = loadAuthors()
+                val tokens = q.split(Regex("\\s+")).filter { it.length >= 3 }
+                val matchedAuthor = authors.firstOrNull { author ->
+                    val lower = author.displayName.lowercase()
+                    tokens.any { tok -> lower.contains(tok) }
+                }
+                if (matchedAuthor != null) {
+                    val works = fetchAuthorWorks(matchedAuthor)
+                    val titleTokens = tokens.filter { !matchedAuthor.displayName.lowercase().contains(it) }
+                    val picked = if (titleTokens.isEmpty()) {
                         works.take(10)
                     } else {
-                        works.filter { work ->
-                            val tLower = work.title.lowercase()
-                            titleTokens.all { tok -> tLower.contains(tok) }
-                        }.ifEmpty { works.take(6) }
+                        works.filter { w -> titleTokens.any { tok -> w.title.lowercase().contains(tok) } }
+                            .ifEmpty { works.take(6) }
                     }
-                }
-                results.addAll(filtered)
-                if (results.size >= limit) break
-            }
-        } else {
-            // Fast lookup across cached lists + top 3 classic authors only (never blocks on 11 sequential calls)
-            for (cachedList in worksCache.values) {
-                results.addAll(cachedList.filter { it.title.lowercase().contains(q) })
-            }
-            if (results.size < limit) {
-                val quickSlugs = listOf("chekhov", "pushkin", "tolstoy")
-                val targetAuthors = quickSlugs.mapNotNull { slug ->
-                    authors.firstOrNull { it.slug == slug && !worksCache.containsKey(slug) }
-                }.take(3)
-                for (author in targetAuthors) {
-                    val works = runCatching { fetchAuthorWorks(author) }.getOrDefault(emptyList())
-                    results.addAll(works.filter { it.title.lowercase().contains(q) })
-                    if (results.size >= limit) break
+                    results.addAll(picked)
                 }
             }
         }
 
         return results.distinctBy { it.id }.take(limit)
+    }
+
+    internal fun parseSearchPageResults(html: String, limit: Int): List<OnlineBookItem> {
+        val results = mutableListOf<OnlineBookItem>()
+        // Extract links to /text/<id>/p.1/index.html (strip #pN anchors so it always downloads from page 1)
+        val linkRegex = Regex(
+            """<a[^>]+href="(/text/(\d+)/p\.\d+/index\.html)[^"]*"[^>]*>(.*?)</a>""",
+            RegexOption.IGNORE_CASE
+        )
+        for (m in linkRegex.findAll(html)) {
+            if (results.size >= limit) break
+            val textId = m.groupValues[2]
+            val rawTitle = m.groupValues[3].replace(Regex("<[^>]+>"), "")
+            val title = EpubParser.decodeHtmlEntities(rawTitle).replace(Regex("\\s+"), " ").trim()
+            if (title.length < 2) continue
+
+            // Try to extract nearby author name from surrounding snippet
+            val afterStart = m.range.last + 1
+            val snippet = html.substring(afterStart, minOf(html.length, afterStart + 260))
+            val authorMatch = Regex("""<a[^>]+href="/author/[^"]+"[^>]*>(.*?)</a>""", RegexOption.IGNORE_CASE)
+                .find(snippet)
+            val author = authorMatch?.groupValues?.getOrNull(1)
+                ?.replace(Regex("<[^>]+>"), "")
+                ?.let { EpubParser.decodeHtmlEntities(it).trim() }
+                ?.takeIf { it.isNotBlank() }
+                ?: "Русская классика (iLibrary)"
+
+            results.add(
+                OnlineBookItem(
+                    id = "ilib_$textId",
+                    title = title,
+                    author = author,
+                    source = OnlineLibrarySource.ILIBRARY,
+                    formatLabel = "FB2",
+                    description = "Бесплатная книга из библиотеки ilibrary.ru",
+                    downloadUrl = "$BASE_URL/text/$textId/p.1/index.html"
+                )
+            )
+        }
+        return results.distinctBy { it.id }
+    }
+
+    internal fun encodeCp1251Url(text: String): String {
+        val bytes = text.toByteArray(CP1251)
+        return buildString(bytes.size * 3) {
+            for (b in bytes) {
+                val u = b.toInt() and 0xFF
+                when {
+                    u in 'a'.code..'z'.code || u in 'A'.code..'Z'.code || u in '0'.code..'9'.code -> append(u.toChar())
+                    u == ' '.code -> append('+')
+                    else -> append(String.format("%%%02X", u))
+                }
+            }
+        }
     }
 
     private fun fetchAuthorWorks(author: AuthorEntry): List<OnlineBookItem> {
@@ -127,13 +166,17 @@ object ILibraryClient {
         val maxPages = 40
 
         while (currentUrl != null && pageNum <= maxPages) {
-            val html = HttpHelper.getString(currentUrl, CP1251)
+            val html = HttpHelper.getString(
+                currentUrl,
+                CP1251,
+                HttpHelper.DOWNLOAD_CONNECT_TIMEOUT_MS,
+                HttpHelper.DOWNLOAD_READ_TIMEOUT_MS
+            )
             val chapter = extractPageChapter(html, item.title, pageNum)
             if (chapter.paragraphs.isNotEmpty()) {
                 chapters.add(chapter.copy(index = chapters.size))
             }
 
-            // Check if next page exists (p.(pageNum+1)/index.html)
             val nextPath = if (textId != null) "/text/$textId/p.${pageNum + 1}/index.html" else null
             currentUrl = if (nextPath != null && html.contains(nextPath)) {
                 "$BASE_URL$nextPath"
@@ -146,7 +189,7 @@ object ILibraryClient {
         val fb2Xml = Fb2Builder.buildFb2Xml(
             title = item.title,
             author = item.author,
-            annotation = "Загружено из Интернет-библиотеки Алексея Комарова (ilibrary.ru).",
+            annotation = "Загружено бесплатно из Интернет-библиотеки Алексея Комарова (ilibrary.ru).",
             chapters = chapters
         )
         return fb2Xml.toByteArray(Charsets.UTF_8)
@@ -159,7 +202,6 @@ object ILibraryClient {
         val endIdx = endMarkers.map { sliced.indexOf(it) }.filter { it > 100 }.minOrNull() ?: sliced.length
         val body = sliced.substring(0, endIdx)
 
-        // Remove top breadcrumb header inside #text
         val withoutHdr = body
             .replace(Regex("<div id=\"thdr\"[^>]*>.*?</div>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
             .replace(Regex("<div class=\"author\"[^>]*>.*?</div>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
@@ -177,7 +219,6 @@ object ILibraryClient {
         val withoutHeading = withoutHdr
             .replace(Regex("<div class=\"title\"[^>]*>.*?</div>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
 
-        // ilibrary wraps prose paragraphs in <z><o></o>...</z> and poetry lines in <span class="vl">...</span>
         val paragraphs = mutableListOf<String>()
         val zRegex = Regex("<z[^>]*>(.*?)</z>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         val zMatches = zRegex.findAll(withoutHeading).toList()

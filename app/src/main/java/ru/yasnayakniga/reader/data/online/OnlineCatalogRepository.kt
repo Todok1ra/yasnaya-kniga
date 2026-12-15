@@ -138,7 +138,7 @@ class OnlineCatalogRepository(
                     }
                     emit(
                         OnlineSearchResponse(
-                            items = accumulatedItems.toList(),
+                            items = rankSearchResults(accumulatedItems, trimmed),
                             sourceErrors = errors.toMap()
                         )
                     )
@@ -146,6 +146,38 @@ class OnlineCatalogRepository(
             }
         } finally {
             resultChannel.close()
+        }
+    }
+
+    private fun rankSearchResults(items: List<OnlineBookItem>, query: String): List<OnlineBookItem> {
+        if (query.isBlank()) return items.toList()
+        val qLower = query.lowercase()
+        val tokens = qLower.split(Regex("\\s+")).filter { it.length >= 2 }
+
+        return items.sortedByDescending { item ->
+            val titleLower = item.title.lowercase()
+            val authorLower = item.author.lowercase()
+            var score = 0
+            if (titleLower == qLower) score += 200
+            else if (titleLower.contains(qLower)) score += 120
+            if (authorLower.contains(qLower)) score += 70
+
+            val matchedTitleTokens = tokens.count { titleLower.contains(it) }
+            val matchedAuthorTokens = tokens.count { authorLower.contains(it) }
+            if (tokens.isNotEmpty() && matchedTitleTokens == tokens.size) score += 80
+            score += matchedTitleTokens * 25 + matchedAuthorTokens * 15
+
+            // Prefer clean Russian FB2 libraries over raw Archive.org OCR when relevance ties
+            score += when (item.source) {
+                OnlineLibrarySource.OPDS_CUSTOM -> 12
+                OnlineLibrarySource.ILIBRARY -> 10
+                OnlineLibrarySource.LIB_RU_MAIN -> 9
+                OnlineLibrarySource.WIKISOURCE -> 7
+                OnlineLibrarySource.AZ_LIB_RU -> 6
+                OnlineLibrarySource.GUTENBERG -> 4
+                OnlineLibrarySource.ARCHIVE_ORG -> 2
+            }
+            score
         }
     }
 
