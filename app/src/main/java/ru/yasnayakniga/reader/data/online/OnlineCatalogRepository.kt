@@ -1,11 +1,14 @@
 package ru.yasnayakniga.reader.data.online
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import ru.yasnayakniga.reader.data.db.OpdsCatalogDao
 import ru.yasnayakniga.reader.data.model.BookEntity
 import ru.yasnayakniga.reader.data.model.BookFormat
@@ -18,6 +21,8 @@ class OnlineCatalogRepository(
     private val libraryRepository: LibraryRepository,
     private val opdsCatalogDao: OpdsCatalogDao
 ) {
+    // Dedicated scope for blocking HttpURLConnection calls so outer timeouts & user cancel return immediately
+    private val networkScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun observeOpdsCatalogs(): Flow<List<OpdsCatalogEntity>> = opdsCatalogDao.observeAll()
 
@@ -40,23 +45,33 @@ class OnlineCatalogRepository(
         opdsCatalogDao.deleteById(id)
     }
 
-    suspend fun searchBooks(
+    /**
+     * Streams search results incrementally as each library responds.
+     * Strictly bounded by a hard timeout so search can NEVER hang infinitely.
+     */
+    fun searchBooksStream(
         query: String,
         selectedSource: OnlineLibrarySource? = null
-    ): OnlineSearchResponse = withContext(Dispatchers.IO) {
-        val customCatalogs = opdsCatalogDao.getAll()
+    ): Flow<OnlineSearchResponse> = flow {
+        val customCatalogs = withContext(Dispatchers.IO) { opdsCatalogDao.getAll() }
+        val trimmed = query.trim()
 
-        val builtInSources = when (selectedSource) {
-            null -> listOf(
+        val builtInSources = when {
+            selectedSource == OnlineLibrarySource.OPDS_CUSTOM -> emptyList()
+            selectedSource != null -> listOf(selectedSource)
+            trimmed.isBlank() -> listOf(
+                // Fast starter selection on first tab open (~1s)
                 OnlineLibrarySource.LIB_RU_MAIN,
-                OnlineLibrarySource.ILIBRARY,
+                OnlineLibrarySource.ILIBRARY
+            )
+            else -> listOf(
+                OnlineLibrarySource.LIB_RU_MAIN,
                 OnlineLibrarySource.WIKISOURCE,
-                OnlineLibrarySource.ARCHIVE_ORG,
+                OnlineLibrarySource.ILIBRARY,
                 OnlineLibrarySource.AZ_LIB_RU,
+                OnlineLibrarySource.ARCHIVE_ORG,
                 OnlineLibrarySource.GUTENBERG
             )
-            OnlineLibrarySource.OPDS_CUSTOM -> emptyList()
-            else -> listOf(selectedSource)
         }
 
         val targetOpds = if (selectedSource == null || selectedSource == OnlineLibrarySource.OPDS_CUSTOM) {
@@ -65,70 +80,96 @@ class OnlineCatalogRepository(
             emptyList()
         }
 
-        val perSourceLimit = if (selectedSource != null) 20 else 10
-
-        val jobsResults = supervisorScope {
-            val builtInJobs = builtInSources.map { source ->
-                async {
-                    try {
-                        val items = when (source) {
-                            OnlineLibrarySource.LIB_RU_MAIN -> LibRuMainClient.search(query, perSourceLimit)
-                            OnlineLibrarySource.WIKISOURCE -> WikisourceClient.search(query, perSourceLimit)
-                            OnlineLibrarySource.ILIBRARY -> ILibraryClient.search(query, perSourceLimit)
-                            OnlineLibrarySource.ARCHIVE_ORG -> ArchiveOrgClient.search(query, perSourceLimit)
-                            OnlineLibrarySource.AZ_LIB_RU -> AzLibRuClient.search(query, perSourceLimit)
-                            OnlineLibrarySource.GUTENBERG -> GutenbergClient.search(query, perSourceLimit)
-                            OnlineLibrarySource.OPDS_CUSTOM -> emptyList()
-                        }
-                        Triple(source.displayName, items, null as String?)
-                    } catch (e: Exception) {
-                        Triple(source.displayName, emptyList(), e.message ?: "Библиотека временно не отвечает")
-                    }
-                }
-            }
-
-            val opdsJobs = targetOpds.map { catalog ->
-                async {
-                    try {
-                        val items = OpdsClient.searchCatalog(catalog, query, perSourceLimit)
-                        Triple(catalog.name, items, null as String?)
-                    } catch (e: Exception) {
-                        Triple(catalog.name, emptyList(), e.message ?: "OPDS-каталог не отвечает")
-                    }
-                }
-            }
-
-            (opdsJobs + builtInJobs).awaitAll()
+        val totalTasks = builtInSources.size + targetOpds.size
+        if (totalTasks == 0) {
+            emit(OnlineSearchResponse(emptyList()))
+            return@flow
         }
 
+        val perSourceLimit = if (selectedSource != null) 20 else 8
+        val resultChannel = Channel<Triple<String, List<OnlineBookItem>, String?>>(Channel.UNLIMITED)
+
+        for (source in builtInSources) {
+            networkScope.launch {
+                val res = try {
+                    val items = when (source) {
+                        OnlineLibrarySource.LIB_RU_MAIN -> LibRuMainClient.search(trimmed, perSourceLimit)
+                        OnlineLibrarySource.WIKISOURCE -> WikisourceClient.search(trimmed, perSourceLimit)
+                        OnlineLibrarySource.ILIBRARY -> ILibraryClient.search(trimmed, perSourceLimit)
+                        OnlineLibrarySource.ARCHIVE_ORG -> ArchiveOrgClient.search(trimmed, perSourceLimit)
+                        OnlineLibrarySource.AZ_LIB_RU -> AzLibRuClient.search(trimmed, perSourceLimit)
+                        OnlineLibrarySource.GUTENBERG -> GutenbergClient.search(trimmed, perSourceLimit)
+                        OnlineLibrarySource.OPDS_CUSTOM -> emptyList()
+                    }
+                    Triple(source.displayName, items, null as String?)
+                } catch (e: Exception) {
+                    Triple(source.displayName, emptyList(), e.message ?: "Библиотека не ответила")
+                }
+                resultChannel.trySend(res)
+            }
+        }
+
+        for (catalog in targetOpds) {
+            networkScope.launch {
+                val res = try {
+                    val items = OpdsClient.searchCatalog(catalog, trimmed, perSourceLimit)
+                    Triple(catalog.name, items, null as String?)
+                } catch (e: Exception) {
+                    Triple(catalog.name, emptyList(), e.message ?: "OPDS-каталог не ответил")
+                }
+                resultChannel.trySend(res)
+            }
+        }
+
+        val accumulatedItems = mutableListOf<OnlineBookItem>()
+        val seenIds = mutableSetOf<String>()
         val errors = mutableMapOf<String, String>()
-        val buckets = mutableListOf<List<OnlineBookItem>>()
 
-        for ((name, items, err) in jobsResults) {
-            if (err != null) errors[name] = err
-            if (items.isNotEmpty()) buckets.add(items)
-        }
-
-        val merged = mutableListOf<OnlineBookItem>()
-        val maxLen = buckets.maxOfOrNull { it.size } ?: 0
-        for (i in 0 until maxLen) {
-            for (bucket in buckets) {
-                if (i < bucket.size) merged.add(bucket[i])
+        try {
+            // Hard outer deadline: search ALWAYS completes within 8.5 seconds even if a server stalls on DNS/socket
+            withTimeoutOrNull(8_500L) {
+                repeat(totalTasks) {
+                    val (sourceName, items, err) = resultChannel.receive()
+                    if (err != null) errors[sourceName] = err
+                    for (item in items) {
+                        if (seenIds.add(item.id)) {
+                            accumulatedItems.add(item)
+                        }
+                    }
+                    emit(
+                        OnlineSearchResponse(
+                            items = accumulatedItems.toList(),
+                            sourceErrors = errors.toMap()
+                        )
+                    )
+                }
             }
+        } finally {
+            resultChannel.close()
         }
-
-        OnlineSearchResponse(items = merged, sourceErrors = errors)
     }
 
-    suspend fun browseGenre(genre: FreeBookGenre): OnlineSearchResponse = withContext(Dispatchers.IO) {
-        try {
-            val items = LibRuMainClient.browseGenre(genre, limit = 24)
-            OnlineSearchResponse(items = items)
-        } catch (e: Exception) {
-            OnlineSearchResponse(
-                items = emptyList(),
-                sourceErrors = mapOf("Lib.ru" to (e.message ?: "Не удалось загрузить жанр"))
-            )
+    suspend fun browseGenre(genre: FreeBookGenre): OnlineSearchResponse {
+        val ch = Channel<OnlineSearchResponse>(1)
+        networkScope.launch {
+            val res = try {
+                OnlineSearchResponse(items = LibRuMainClient.browseGenre(genre, limit = 20))
+            } catch (e: Exception) {
+                OnlineSearchResponse(
+                    items = emptyList(),
+                    sourceErrors = mapOf("Lib.ru" to (e.message ?: "Не удалось загрузить жанр"))
+                )
+            }
+            ch.trySend(res)
+        }
+        return try {
+            withTimeoutOrNull(8_500L) { ch.receive() }
+                ?: OnlineSearchResponse(
+                    items = emptyList(),
+                    sourceErrors = mapOf("Lib.ru" to "Превышено время ожидания ответа сервера")
+                )
+        } finally {
+            ch.close()
         }
     }
 
@@ -149,7 +190,7 @@ class OnlineCatalogRepository(
             }
 
             val coverBytes = item.coverUrl?.let { url ->
-                runCatching { HttpHelper.getBytes(url) }.getOrNull()
+                runCatching { HttpHelper.getBytes(url, connectTimeoutMs = 5_000, readTimeoutMs = 6_000) }.getOrNull()
             }
 
             libraryRepository.importDownloadedBook(

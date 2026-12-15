@@ -43,18 +43,13 @@ object LibRuMainClient {
         val results = mutableListOf<OnlineBookItem>()
         results.addAll(runSingleGrepQuery(trimmed, trimmed, limit))
 
-        // If multi-word query (e.g. "Агата Кристи" or "Преступление и наказание") yielded few hits,
-        // retry with the most distinctive individual keywords (typically surname or main noun).
+        // Only retry with surname/longest keyword if full query returned almost nothing (max 1 extra call)
         val words = trimmed.split(Regex("\\s+")).filter { it.length >= 4 }
-        if (results.size < 6 && words.size > 1) {
-            val prioritizedWords = listOf(words.last(), words.maxByOrNull { it.length } ?: words.first())
-                .distinct()
-            for (word in prioritizedWords) {
-                if (results.size >= limit) break
-                val extra = runCatching { runSingleGrepQuery(word, trimmed, limit - results.size) }
-                    .getOrDefault(emptyList())
-                results.addAll(extra)
-            }
+        if (results.size < 3 && words.size > 1) {
+            val bestKeyword = words.last()
+            val extra = runCatching { runSingleGrepQuery(bestKeyword, trimmed, limit - results.size) }
+                .getOrDefault(emptyList())
+            results.addAll(extra)
         }
 
         return results.distinctBy { it.downloadUrl }.take(limit)
@@ -62,18 +57,17 @@ object LibRuMainClient {
 
     fun browseGenre(genre: FreeBookGenre, limit: Int = 20): List<OnlineBookItem> {
         val results = mutableListOf<OnlineBookItem>()
-        for (path in genre.libRuPaths) {
+        for (path in genre.libRuPaths.take(2)) {
             if (results.size >= limit) break
             val books = runCatching { fetchBooksInDirectory(path, null) }.getOrDefault(emptyList())
             if (books.isNotEmpty()) {
-                results.addAll(books.take(6))
+                results.addAll(books.take(10))
             } else {
-                // Path is a category directory (e.g. /RUSS_DETEKTIW/) — pick a few author subdirs
-                val subAuthors = runCatching { fetchSubdirectories(path).take(4) }.getOrDefault(emptyList())
+                val subAuthors = runCatching { fetchSubdirectories(path).take(2) }.getOrDefault(emptyList())
                 for ((subPath, subName) in subAuthors) {
                     if (results.size >= limit) break
                     val subBooks = runCatching { fetchBooksInDirectory(subPath, subName) }.getOrDefault(emptyList())
-                    results.addAll(subBooks.take(4))
+                    results.addAll(subBooks.take(6))
                 }
             }
         }
@@ -148,7 +142,7 @@ object LibRuMainClient {
                     label.length >= 2
             }
             .distinctBy { it.first }
-            .take(4)
+            .take(2)
             .toList()
 
         val queryTokens = query.lowercase().split(Regex("\\s+")).filter { it.length >= 2 }
@@ -236,11 +230,21 @@ object LibRuMainClient {
         }
 
         val plainText = runCatching {
-            val txt = HttpHelper.getStringAutoCharset(asciiUrl, KOI8_R)
+            val txt = HttpHelper.getStringAutoCharset(
+                asciiUrl,
+                KOI8_R,
+                HttpHelper.DOWNLOAD_CONNECT_TIMEOUT_MS,
+                HttpHelper.DOWNLOAD_READ_TIMEOUT_MS
+            )
             if (txt.length < 80) throw IllegalStateException("Empty ascii")
             txt
         }.getOrElse {
-            val html = HttpHelper.getStringAutoCharset(item.downloadUrl, KOI8_R)
+            val html = HttpHelper.getStringAutoCharset(
+                item.downloadUrl,
+                KOI8_R,
+                HttpHelper.DOWNLOAD_CONNECT_TIMEOUT_MS,
+                HttpHelper.DOWNLOAD_READ_TIMEOUT_MS
+            )
             val withoutHeader = html.indexOf("<pre>", ignoreCase = true).let { idx ->
                 if (idx >= 0) html.substring(idx) else html
             }

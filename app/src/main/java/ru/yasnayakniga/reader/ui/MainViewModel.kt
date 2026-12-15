@@ -119,19 +119,24 @@ class MainViewModel(
                     selectedGenre = genre,
                     query = "",
                     isSearching = true,
+                    results = emptyList(),
                     sourceErrors = emptyMap(),
                     message = null,
                     lastDownloadedBookId = null
                 )
             }
-            val response = onlineCatalogRepository.browseGenre(genre)
-            _onlineState.update {
-                it.copy(
-                    isSearching = false,
-                    hasSearchedOnce = true,
-                    results = response.items,
-                    sourceErrors = response.sourceErrors
-                )
+            try {
+                val response = onlineCatalogRepository.browseGenre(genre)
+                _onlineState.update {
+                    it.copy(
+                        results = response.items,
+                        sourceErrors = response.sourceErrors
+                    )
+                }
+            } finally {
+                _onlineState.update {
+                    it.copy(isSearching = false, hasSearchedOnce = true)
+                }
             }
         }
     }
@@ -144,24 +149,36 @@ class MainViewModel(
                 it.copy(
                     selectedGenre = null,
                     isSearching = true,
+                    results = emptyList(),
                     sourceErrors = emptyMap(),
                     message = null,
                     lastDownloadedBookId = null
                 )
             }
-            val response = onlineCatalogRepository.searchBooks(
-                query = snapshot.query,
-                selectedSource = snapshot.selectedSource
-            )
-            _onlineState.update {
-                it.copy(
-                    isSearching = false,
-                    hasSearchedOnce = true,
-                    results = response.items,
-                    sourceErrors = response.sourceErrors
-                )
+            try {
+                onlineCatalogRepository.searchBooksStream(
+                    query = snapshot.query,
+                    selectedSource = snapshot.selectedSource
+                ).collect { partial ->
+                    _onlineState.update {
+                        it.copy(
+                            hasSearchedOnce = true,
+                            results = partial.items,
+                            sourceErrors = partial.sourceErrors
+                        )
+                    }
+                }
+            } finally {
+                _onlineState.update {
+                    it.copy(isSearching = false, hasSearchedOnce = true)
+                }
             }
         }
+    }
+
+    fun cancelOnlineSearch() {
+        searchJob?.cancel()
+        _onlineState.update { it.copy(isSearching = false, hasSearchedOnce = true) }
     }
 
     fun downloadOnlineBook(item: OnlineBookItem) {

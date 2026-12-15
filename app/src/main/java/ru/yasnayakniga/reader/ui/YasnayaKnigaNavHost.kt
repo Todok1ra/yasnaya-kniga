@@ -178,6 +178,7 @@ fun YasnayaKnigaRoot(
                         onQueryChange = viewModel::updateOnlineQuery,
                         onSelectSource = viewModel::selectOnlineSource,
                         onSearchSubmit = viewModel::searchOnline,
+                        onCancelSearch = viewModel::cancelOnlineSearch,
                         onQuickAuthorClick = viewModel::quickSearchAuthor,
                         onSelectGenre = viewModel::selectFreeGenre,
                         onDownloadBook = viewModel::downloadOnlineBook,

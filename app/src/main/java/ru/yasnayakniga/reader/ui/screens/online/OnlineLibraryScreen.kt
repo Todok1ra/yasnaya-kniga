@@ -93,6 +93,7 @@ fun OnlineLibraryScreen(
     onQueryChange: (String) -> Unit,
     onSelectSource: (OnlineLibrarySource?) -> Unit,
     onSearchSubmit: () -> Unit,
+    onCancelSearch: () -> Unit,
     onQuickAuthorClick: (String) -> Unit,
     onSelectGenre: (FreeBookGenre) -> Unit,
     onDownloadBook: (OnlineBookItem) -> Unit,
@@ -189,18 +190,20 @@ fun OnlineLibraryScreen(
                 Button(
                     onClick = {
                         keyboard?.hide()
-                        onSearchSubmit()
+                        if (state.isSearching) onCancelSearch() else onSearchSubmit()
                     },
-                    enabled = !state.isSearching,
                     shape = RoundedCornerShape(tokens.buttonCornerRadius),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 54.dp)
                 ) {
-                    Icon(Icons.Rounded.Search, contentDescription = null)
+                    Icon(
+                        imageVector = if (state.isSearching) Icons.Rounded.Clear else Icons.Rounded.Search,
+                        contentDescription = null
+                    )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (state.isSearching) "Ищем книги…" else "Найти книги",
+                        text = if (state.isSearching) "Остановить поиск" else "Найти книги",
                         style = MaterialTheme.typography.titleMedium
                     )
                 }
@@ -441,7 +444,7 @@ fun OnlineLibraryScreen(
             }
         }
 
-        // Loading / Empty / Results
+        // Compact loading indicator (shown while first results arrive OR while remaining libraries finish)
         if (state.isSearching) {
             item {
                 Card(
@@ -450,22 +453,26 @@ fun OnlineLibraryScreen(
                     border = BorderStroke(tokens.cardBorderWidth, tokens.cardBorderColor),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        CircularProgressIndicator()
+                        CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 3.dp)
                         Text(
-                            text = "Ищем книги в подключённых библиотеках…",
-                            style = MaterialTheme.typography.titleMedium
+                            text = if (state.results.isEmpty()) "Ищем бесплатные книги…"
+                            else "Догружаем книги из остальных библиотек…",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
             }
-        } else if (state.results.isEmpty() && state.hasSearchedOnce) {
+        }
+
+        if (!state.isSearching && state.results.isEmpty() && state.hasSearchedOnce) {
             item {
                 Card(
                     shape = RoundedCornerShape(tokens.cardCornerRadius),
@@ -491,7 +498,9 @@ fun OnlineLibraryScreen(
                     }
                 }
             }
-        } else if (state.results.isNotEmpty()) {
+        }
+
+        if (state.results.isNotEmpty()) {
             item {
                 Text(
                     text = when {

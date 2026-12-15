@@ -14,6 +14,8 @@ object ILibraryClient {
     @Volatile
     private var cachedAuthors: List<AuthorEntry>? = null
 
+    private val worksCache = java.util.concurrent.ConcurrentHashMap<String, List<OnlineBookItem>>()
+
     private fun loadAuthors(): List<AuthorEntry> {
         cachedAuthors?.let { return it }
         val html = HttpHelper.getString("$BASE_URL/author.html", CP1251)
@@ -39,14 +41,14 @@ object ILibraryClient {
         // Match authors directly by name
         val matchedAuthors = if (q.isBlank()) {
             authors.filter {
-                it.slug in setOf("chekhov", "pushkin", "tolstoy", "dostoevsky", "gogol", "bunin")
-            }.take(3)
+                it.slug in setOf("chekhov", "pushkin")
+            }.take(2)
         } else {
             val tokens = q.split(Regex("\\s+")).filter { it.length >= 2 }
             authors.filter { author ->
                 val lowerName = author.displayName.lowercase()
                 tokens.any { tok -> lowerName.contains(tok) }
-            }.take(3)
+            }.take(2)
         }
 
         val results = mutableListOf<OnlineBookItem>()
@@ -55,32 +57,38 @@ object ILibraryClient {
             for (author in matchedAuthors) {
                 val works = fetchAuthorWorks(author)
                 val filtered = if (q.isBlank()) {
-                    works.take(4)
+                    works.take(6)
                 } else {
                     val tokens = q.split(Regex("\\s+")).filter { it.length >= 2 }
                     val authorNameLower = author.displayName.lowercase()
                     val titleTokens = tokens.filter { !authorNameLower.contains(it) }
                     if (titleTokens.isEmpty()) {
-                        works.take(8)
+                        works.take(10)
                     } else {
                         works.filter { work ->
                             val tLower = work.title.lowercase()
                             titleTokens.all { tok -> tLower.contains(tok) }
-                        }.ifEmpty { works.take(5) }
+                        }.ifEmpty { works.take(6) }
                     }
                 }
                 results.addAll(filtered)
                 if (results.size >= limit) break
             }
         } else {
-            // Search across top classic authors' work lists by book title
-            val popularSlugs = listOf("chekhov", "pushkin", "tolstoy", "dostoevsky", "gogol", "turgenev", "lermontov", "kuprin", "bunin", "bazhov", "bulgakov")
-            val targetAuthors = popularSlugs.mapNotNull { slug -> authors.firstOrNull { it.slug == slug } }
-            for (author in targetAuthors) {
-                val works = runCatching { fetchAuthorWorks(author) }.getOrDefault(emptyList())
-                val hits = works.filter { it.title.lowercase().contains(q) }
-                results.addAll(hits)
-                if (results.size >= limit) break
+            // Fast lookup across cached lists + top 3 classic authors only (never blocks on 11 sequential calls)
+            for (cachedList in worksCache.values) {
+                results.addAll(cachedList.filter { it.title.lowercase().contains(q) })
+            }
+            if (results.size < limit) {
+                val quickSlugs = listOf("chekhov", "pushkin", "tolstoy")
+                val targetAuthors = quickSlugs.mapNotNull { slug ->
+                    authors.firstOrNull { it.slug == slug && !worksCache.containsKey(slug) }
+                }.take(3)
+                for (author in targetAuthors) {
+                    val works = runCatching { fetchAuthorWorks(author) }.getOrDefault(emptyList())
+                    results.addAll(works.filter { it.title.lowercase().contains(q) })
+                    if (results.size >= limit) break
+                }
             }
         }
 
@@ -88,9 +96,10 @@ object ILibraryClient {
     }
 
     private fun fetchAuthorWorks(author: AuthorEntry): List<OnlineBookItem> {
+        worksCache[author.slug]?.let { return it }
         val html = HttpHelper.getString("$BASE_URL/author/${author.slug}/l.all/index.html", CP1251)
         val regex = Regex("""<a[^>]+href="(/text/(\d+)/p\.1/index\.html)"[^>]*>(.*?)</a>""", RegexOption.IGNORE_CASE)
-        return regex.findAll(html).map { m ->
+        val parsed = regex.findAll(html).map { m ->
             val path = m.groupValues[1]
             val textId = m.groupValues[2]
             val title = EpubParser.decodeHtmlEntities(m.groupValues[3].replace(Regex("<[^>]+>"), "")).trim()
@@ -104,6 +113,8 @@ object ILibraryClient {
                 downloadUrl = "$BASE_URL$path"
             )
         }.filter { it.title.isNotBlank() }.distinctBy { it.id }.toList()
+        worksCache[author.slug] = parsed
+        return parsed
     }
 
     fun downloadAsFb2(item: OnlineBookItem): ByteArray {
