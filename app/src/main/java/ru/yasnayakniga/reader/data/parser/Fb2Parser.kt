@@ -29,7 +29,15 @@ object Fb2Parser {
             runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", false) }
         }
         val builder = factory.newDocumentBuilder()
-        val doc = builder.parse(InputSource(StringReader(xmlText)))
+        val doc = runCatching {
+            builder.parse(InputSource(StringReader(xmlText)))
+        }.getOrElse {
+            // Repair unescaped ampersands often found in older FB2 files
+            val repaired = xmlText.replace(Regex("&(?!(amp|lt|gt|quot|apos|#\\d+|#x[0-9a-fA-F]+);)"), "&amp;")
+            runCatching {
+                builder.parse(InputSource(StringReader(repaired)))
+            }.getOrNull() ?: return fallbackRegexParse(xmlText, fallbackTitle)
+        }
         val root = doc.documentElement
 
         val titleInfo = findFirstChildElement(
@@ -279,5 +287,26 @@ object Fb2Parser {
                 line.trim().replace(Regex("[ \\t]+"), " ")
             }
             .trim()
+    }
+
+    private fun fallbackRegexParse(xmlText: String, fallbackTitle: String): ParsedBook {
+        val title = Regex("<book-title[^>]*>(.*?)</book-title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            .find(xmlText)?.groupValues?.getOrNull(1)?.replace(Regex("<[^>]+>"), "")?.trim()
+            ?.takeIf { it.isNotBlank() } ?: fallbackTitle
+        val body = Regex("<body[^>]*>(.*?)</body>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            .find(xmlText)?.groupValues?.getOrNull(1) ?: xmlText
+        val paragraphs = Regex("<p[^>]*>(.*?)</p>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            .findAll(body)
+            .map { EpubParser.decodeHtmlEntities(it.groupValues[1].replace(Regex("<[^>]+>"), "")).trim() }
+            .filter { it.isNotBlank() }
+            .toList()
+        val chapters = if (paragraphs.size <= 45) {
+            listOf(BookChapter(0, title, paragraphs.ifEmpty { listOf("Не удалось прочитать текст файла FB2.") }))
+        } else {
+            paragraphs.chunked(40).mapIndexed { idx, chunk ->
+                BookChapter(idx, if (idx == 0) title else "Часть ${idx + 1}", chunk)
+            }
+        }
+        return ParsedBook(title = title, author = "Автор не указан", chapters = chapters)
     }
 }

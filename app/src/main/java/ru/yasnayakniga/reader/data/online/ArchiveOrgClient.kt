@@ -24,7 +24,7 @@ object ArchiveOrgClient {
             ""
         }
 
-        val lucene = """mediatype:texts $langFilter AND -access-restricted-item:true AND (format:EPUB OR format:"Text PDF" OR format:DjVuTXT) AND ($safeQuery)"""
+        val lucene = """mediatype:texts $langFilter AND -access-restricted-item:true AND (format:EPUB OR format:DjVuTXT) AND ($safeQuery)"""
         val encodedQ = URLEncoder.encode(lucene, "UTF-8")
         val url = "$SEARCH_API?q=$encodedQ&fl[]=identifier&fl[]=title&fl[]=creator&fl[]=format&rows=$limit&output=json"
 

@@ -65,7 +65,7 @@ class OnlineCatalogRepository(
             emptyList()
         }
 
-        val perSourceLimit = if (selectedSource != null) 16 else 5
+        val perSourceLimit = if (selectedSource != null) 20 else 10
 
         val jobsResults = supervisorScope {
             val builtInJobs = builtInSources.map { source ->
@@ -118,6 +118,18 @@ class OnlineCatalogRepository(
         }
 
         OnlineSearchResponse(items = merged, sourceErrors = errors)
+    }
+
+    suspend fun browseGenre(genre: FreeBookGenre): OnlineSearchResponse = withContext(Dispatchers.IO) {
+        try {
+            val items = LibRuMainClient.browseGenre(genre, limit = 24)
+            OnlineSearchResponse(items = items)
+        } catch (e: Exception) {
+            OnlineSearchResponse(
+                items = emptyList(),
+                sourceErrors = mapOf("Lib.ru" to (e.message ?: "Не удалось загрузить жанр"))
+            )
+        }
     }
 
     suspend fun downloadAndAddToLibrary(item: OnlineBookItem): Result<BookEntity> = withContext(Dispatchers.IO) {

@@ -60,7 +60,8 @@ data class OnlineBookItem(
     val downloadUrl: String,
     val coverUrl: String? = null,
     val pageId: Long? = null,
-    val customSourceName: String? = null
+    val customSourceName: String? = null,
+    val rawSourceTitle: String? = null
 ) {
     val sourceBadge: String
         get() = customSourceName ?: source.shortName

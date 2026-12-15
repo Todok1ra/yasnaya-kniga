@@ -179,6 +179,7 @@ fun YasnayaKnigaRoot(
                         onSelectSource = viewModel::selectOnlineSource,
                         onSearchSubmit = viewModel::searchOnline,
                         onQuickAuthorClick = viewModel::quickSearchAuthor,
+                        onSelectGenre = viewModel::selectFreeGenre,
                         onDownloadBook = viewModel::downloadOnlineBook,
                         onOpenDownloadedBook = { bookId -> navController.navigate("reader/$bookId") },
                         onDismissMessage = viewModel::clearOnlineMessage,

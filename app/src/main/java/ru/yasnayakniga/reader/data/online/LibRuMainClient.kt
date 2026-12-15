@@ -4,34 +4,104 @@ import ru.yasnayakniga.reader.data.parser.EpubParser
 import ru.yasnayakniga.reader.data.parser.TxtParser
 import java.nio.charset.Charset
 
+enum class FreeBookGenre(
+    val title: String,
+    val libRuPaths: List<String>
+) {
+    DETECTIVES("Детективы", listOf("/DETEKTIWY/CHRISTIE/", "/DETEKTIWY/SIMENON/", "/DETEKTIWY/CHANDLER/", "/RUSS_DETEKTIW/")),
+    PROSE_20("Проза XX века", listOf("/BULGAKOW/", "/SHUKSHIN/", "/PROZA/PAUSTOWSKIJ/", "/PROZA/")),
+    FOREIGN("Зарубежные", listOf("/INPROZ/HEMINGUEJ/", "/INPROZ/MOEM/", "/INPROZ/MARKTWAIN/", "/INPROZ/REMARK/")),
+    SCIFI("Фантастика", listOf("/INOFANT/VERN/", "/RUFANT/", "/INOFANT/")),
+    MEMOIRS("Мемуары и история", listOf("/MEMUARY/", "/HISTORY/")),
+    TALES("Сказки", listOf("/TALES/"))
+}
+
 /**
- * Full Lib.ru (Maxim Moshkov's Library) client covering modern/20th-century prose,
- * detectives, sci-fi, foreign literature, memoirs, tales, and history.
- * Works in Russia without VPN and delivers 100% free full texts via _Ascii.txt.
+ * Full Lib.ru (Maxim Moshkov's Library) client with clean search result parsing
+ * (skipping header navigation links), multi-word keyword fallback, genre browsing,
+ * and reliable text download (_Ascii.txt with HTML fallback).
  */
 object LibRuMainClient {
 
     private const val BASE_URL = "http://lib.ru"
     private val KOI8_R: Charset = Charset.forName("KOI8-R")
 
-    fun search(query: String, limit: Int = 10): List<OnlineBookItem> {
-        val trimmed = query.trim().ifBlank { "Шукшин" }
-        val encodedQuery = encodeKoi8Url(trimmed)
-        val searchUrl = "$BASE_URL/GrepSearch?Search=$encodedQuery"
-        val html = HttpHelper.getString(searchUrl, KOI8_R)
+    private val skippedTopDirs = setOf(
+        "/", "/PROZA/", "/INPROZ/", "/POEZIQ/", "/RUFANT/", "/INOFANT/",
+        "/RUSS_DETEKTIW/", "/DETEKTIWY/", "/TALES/", "/MEMUARY/", "/HISTORY/",
+        "/HITPARAD/", "/FORUM/", "/NEWPROZA/", "/ANEKDOTY/", "/PSIHO/",
+        "/PXESY/", "/PRIVATE/", "/CULTURE/", "/KSP/", "/TURIZM/", "/POLITOLOG/",
+        "/URIKOVA/", "/LATIN/", "/SECURITY/", "/UNIXHELP/"
+    )
 
-        return parseGrepSearchAndResolve(html, trimmed, limit)
+    fun search(query: String, limit: Int = 14): List<OnlineBookItem> {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) {
+            return browseGenre(FreeBookGenre.PROSE_20, limit)
+        }
+
+        val results = mutableListOf<OnlineBookItem>()
+        results.addAll(runSingleGrepQuery(trimmed, trimmed, limit))
+
+        // If multi-word query (e.g. "Агата Кристи" or "Преступление и наказание") yielded few hits,
+        // retry with the most distinctive individual keywords (typically surname or main noun).
+        val words = trimmed.split(Regex("\\s+")).filter { it.length >= 4 }
+        if (results.size < 6 && words.size > 1) {
+            val prioritizedWords = listOf(words.last(), words.maxByOrNull { it.length } ?: words.first())
+                .distinct()
+            for (word in prioritizedWords) {
+                if (results.size >= limit) break
+                val extra = runCatching { runSingleGrepQuery(word, trimmed, limit - results.size) }
+                    .getOrDefault(emptyList())
+                results.addAll(extra)
+            }
+        }
+
+        return results.distinctBy { it.downloadUrl }.take(limit)
+    }
+
+    fun browseGenre(genre: FreeBookGenre, limit: Int = 20): List<OnlineBookItem> {
+        val results = mutableListOf<OnlineBookItem>()
+        for (path in genre.libRuPaths) {
+            if (results.size >= limit) break
+            val books = runCatching { fetchBooksInDirectory(path, null) }.getOrDefault(emptyList())
+            if (books.isNotEmpty()) {
+                results.addAll(books.take(6))
+            } else {
+                // Path is a category directory (e.g. /RUSS_DETEKTIW/) — pick a few author subdirs
+                val subAuthors = runCatching { fetchSubdirectories(path).take(4) }.getOrDefault(emptyList())
+                for ((subPath, subName) in subAuthors) {
+                    if (results.size >= limit) break
+                    val subBooks = runCatching { fetchBooksInDirectory(subPath, subName) }.getOrDefault(emptyList())
+                    results.addAll(subBooks.take(4))
+                }
+            }
+        }
+        return results.distinctBy { it.downloadUrl }.take(limit)
+    }
+
+    private fun runSingleGrepQuery(searchTerm: String, originalQuery: String, limit: Int): List<OnlineBookItem> {
+        val encodedQuery = encodeKoi8Url(searchTerm)
+        val html = HttpHelper.getStringAutoCharset("$BASE_URL/GrepSearch?Search=$encodedQuery", KOI8_R)
+        return parseGrepSearchAndResolve(html, originalQuery, limit)
     }
 
     internal fun parseGrepSearchAndResolve(html: String, query: String, limit: Int): List<OnlineBookItem> {
         val results = mutableListOf<OnlineBookItem>()
 
+        // Slice strictly after the header navigation bar so /Forum/, /HITPARAD/, etc. are never picked up
+        val bodyStart = listOf("<b>1.", "<ol>", "<ul>", "<li>")
+            .map { html.indexOf(it, ignoreCase = true) }
+            .filter { it >= 0 }
+            .minOrNull() ?: 0
+        val searchBody = html.substring(bodyStart)
+
         // 1. Direct .txt book links found in GrepSearch
         val directBookRegex = Regex(
-            """<a[^>]+href=(/[^>\s"']+\.txt)[^>]*>(.*?)</a>""",
+            """<a[^>]+href=(/[^>\s"'<>]+\.txt)[^>]*>(.*?)</a>""",
             RegexOption.IGNORE_CASE
         )
-        for (m in directBookRegex.findAll(html)) {
+        for (m in directBookRegex.findAll(searchBody)) {
             if (results.size >= limit) break
             val path = normalizeLibPath(m.groupValues[1])
             if (path.contains("index", ignoreCase = true)) continue
@@ -57,31 +127,28 @@ object LibRuMainClient {
             return results.distinctBy { it.downloadUrl }.take(limit)
         }
 
-        // 2. Author / topic directories returned by GrepSearch
+        // 2. Author directories found in search results
         val dirRegex = Regex(
-            """<a[^>]+href=(/[A-Z0-9_/\.\-]+/)[^>]*>(?:<font[^>]*>)?(?:\[dir\]\s*)?(?:<b>)?(.*?)(?:</b>)?(?:</font>)?</a>""",
+            """<a[^>]+href=(/[^>\s"'<>]+/)[^>]*>(.*?)</a>""",
             RegexOption.IGNORE_CASE
         )
-        val skippedRoots = setOf(
-            "/", "/PROZA/", "/INPROZ/", "/POEZIQ/", "/RUFANT/", "/INOFANT/",
-            "/RUSS_DETEKTIW/", "/TALES/", "/MEMUARY/", "/HISTORY/", "/HITPARAD/",
-            "/NEWPROZA/", "/ANEKDOTY/", "/PSIHO/", "/PXESY/", "/PRIVATE/"
-        )
-
-        val candidateDirs = dirRegex.findAll(html)
+        val candidateDirs = dirRegex.findAll(searchBody)
             .map { m ->
                 val path = normalizeLibPath(m.groupValues[1])
-                val label = cleanHtmlLabel(m.groupValues[2]).replace("[dir]", "").trim()
+                val label = cleanHtmlLabel(m.groupValues[2])
+                    .replace("[dir]", "", ignoreCase = true)
+                    .trim()
                 path to label
             }
             .filter { (path, label) ->
                 path.endsWith("/") &&
-                    path !in skippedRoots &&
+                    path.uppercase() !in skippedTopDirs &&
                     !path.contains("GrepSearch", ignoreCase = true) &&
+                    !path.contains("http:", ignoreCase = true) &&
                     label.length >= 2
             }
             .distinctBy { it.first }
-            .take(3)
+            .take(4)
             .toList()
 
         val queryTokens = query.lowercase().split(Regex("\\s+")).filter { it.length >= 2 }
@@ -106,19 +173,38 @@ object LibRuMainClient {
         return results.distinctBy { it.downloadUrl }.take(limit)
     }
 
-    private fun fetchBooksInDirectory(dirPath: String, authorName: String): List<OnlineBookItem> {
+    private fun fetchSubdirectories(categoryPath: String): List<Pair<String, String>> {
+        val html = HttpHelper.getStringAutoCharset("$BASE_URL$categoryPath", KOI8_R)
+        val regex = Regex("""<a[^>]+href=([A-Za-z0-9_]+/)[^>]*><b>([^<]+)</b></a>""", RegexOption.IGNORE_CASE)
+        return regex.findAll(html).map { m ->
+            val sub = normalizeLibPath("$categoryPath${m.groupValues[1]}")
+            val label = cleanHtmlLabel(m.groupValues[2])
+            sub to label
+        }.filter { it.second.length >= 2 }.distinctBy { it.first }.toList()
+    }
+
+    private fun fetchBooksInDirectory(dirPath: String, authorNameOverride: String?): List<OnlineBookItem> {
         val dirUrl = "$BASE_URL$dirPath"
-        val html = HttpHelper.getString(dirUrl, KOI8_R)
+        val html = HttpHelper.getStringAutoCharset(dirUrl, KOI8_R)
+
+        val pageAuthor = authorNameOverride?.takeIf { it.isNotBlank() }
+            ?: Regex("<title>Lib\\.Ru:\\s*(.*?)</title>", RegexOption.IGNORE_CASE)
+                .find(html)?.groupValues?.getOrNull(1)?.let { cleanHtmlLabel(it) }
+                ?.takeIf { it.isNotBlank() }
+            ?: dirPath.trim('/').substringAfterLast('/').replace('_', ' ')
+
         val bookRegex = Regex(
-            """<a[^>]+href=([^>\s"']+\.txt)[^>]*><b>(.*?)</b></a>""",
+            """<a[^>]+href=([^>\s"'<>]+\.txt)[^>]*><b>(.*?)</b></a>""",
             RegexOption.IGNORE_CASE
         )
         return bookRegex.findAll(html)
             .mapNotNull { m ->
                 val href = m.groupValues[1].trim()
                 val title = cleanHtmlLabel(m.groupValues[2])
-                if (title.length < 2 || title.equals("огл", ignoreCase = true) ||
-                    title.equals("содержание", ignoreCase = true)
+                if (title.length < 2 ||
+                    title.equals("огл", ignoreCase = true) ||
+                    title.equals("содержание", ignoreCase = true) ||
+                    title.equals("комментарии", ignoreCase = true)
                 ) {
                     return@mapNotNull null
                 }
@@ -130,7 +216,7 @@ object LibRuMainClient {
                 OnlineBookItem(
                     id = "libru_${fullPath.hashCode()}",
                     title = title,
-                    author = authorName,
+                    author = pageAuthor,
                     source = OnlineLibrarySource.LIB_RU_MAIN,
                     formatLabel = "FB2",
                     description = "Бесплатная книга с Lib.ru",
@@ -138,7 +224,7 @@ object LibRuMainClient {
                 )
             }
             .distinctBy { it.downloadUrl }
-            .take(8)
+            .take(12)
             .toList()
     }
 
@@ -150,12 +236,19 @@ object LibRuMainClient {
         }
 
         val plainText = runCatching {
-            HttpHelper.getString(asciiUrl, KOI8_R)
+            val txt = HttpHelper.getStringAutoCharset(asciiUrl, KOI8_R)
+            if (txt.length < 80) throw IllegalStateException("Empty ascii")
+            txt
         }.getOrElse {
-            val html = HttpHelper.getString(item.downloadUrl, KOI8_R)
+            val html = HttpHelper.getStringAutoCharset(item.downloadUrl, KOI8_R)
+            val withoutHeader = html.indexOf("<pre>", ignoreCase = true).let { idx ->
+                if (idx >= 0) html.substring(idx) else html
+            }
             cleanHtmlLabel(
-                html.replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
-                    .replace(Regex("</(p|div|dd)>", RegexOption.IGNORE_CASE), "\n\n")
+                withoutHeader
+                    .replace(Regex("<script[^>]*>.*?</script>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
+                    .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
+                    .replace(Regex("</(p|div|dd|h[1-6])>", RegexOption.IGNORE_CASE), "\n\n")
             )
         }
 
@@ -205,7 +298,7 @@ object LibRuMainClient {
     private fun cleanHtmlLabel(raw: String): String {
         val stripped = raw.replace(Regex("<[^>]+>"), " ")
         return EpubParser.decodeHtmlEntities(stripped)
-            .replace(Regex("\\s+"), " ")
+            .replace(Regex("[ \\t]+"), " ")
             .trim()
     }
 }

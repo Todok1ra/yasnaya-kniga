@@ -63,6 +63,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ru.yasnayakniga.reader.data.model.OpdsCatalogEntity
+import ru.yasnayakniga.reader.data.online.FreeBookGenre
 import ru.yasnayakniga.reader.data.online.OnlineBookItem
 import ru.yasnayakniga.reader.data.online.OnlineLibrarySource
 import ru.yasnayakniga.reader.ui.OnlineSearchUiState
@@ -93,6 +94,7 @@ fun OnlineLibraryScreen(
     onSelectSource: (OnlineLibrarySource?) -> Unit,
     onSearchSubmit: () -> Unit,
     onQuickAuthorClick: (String) -> Unit,
+    onSelectGenre: (FreeBookGenre) -> Unit,
     onDownloadBook: (OnlineBookItem) -> Unit,
     onOpenDownloadedBook: (Long) -> Unit,
     onDismissMessage: () -> Unit,
@@ -247,6 +249,50 @@ fun OnlineLibraryScreen(
                         Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(20.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Сканировать Загрузки")
+                    }
+                }
+            }
+        }
+
+        // One-tap Free Genres (instant 20+ downloadable books per genre)
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Бесплатные жанры (нажмите, чтобы открыть подборку)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FreeBookGenre.entries.forEach { genre ->
+                        val selected = state.selectedGenre == genre
+                        if (selected) {
+                            Button(
+                                onClick = {
+                                    keyboard?.hide()
+                                    onSelectGenre(genre)
+                                },
+                                shape = RoundedCornerShape(tokens.buttonCornerRadius),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier.heightIn(min = 46.dp)
+                            ) {
+                                Text(genre.title, fontWeight = FontWeight.Bold)
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = {
+                                    keyboard?.hide()
+                                    onSelectGenre(genre)
+                                },
+                                shape = RoundedCornerShape(tokens.buttonCornerRadius),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier.heightIn(min = 46.dp)
+                            ) {
+                                Text(genre.title)
+                            }
+                        }
                     }
                 }
             }
@@ -448,8 +494,11 @@ fun OnlineLibraryScreen(
         } else if (state.results.isNotEmpty()) {
             item {
                 Text(
-                    text = if (state.query.isBlank()) "Рекомендуемая классика (${state.results.size})"
-                    else "Найденные книги (${state.results.size})",
+                    text = when {
+                        state.selectedGenre != null -> "${state.selectedGenre.title} (${state.results.size} бесплатно)"
+                        state.query.isBlank() -> "Бесплатная подборка (${state.results.size})"
+                        else -> "Найденные бесплатные книги (${state.results.size})"
+                    },
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onBackground
                 )

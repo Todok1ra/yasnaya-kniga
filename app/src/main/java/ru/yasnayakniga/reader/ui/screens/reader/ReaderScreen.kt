@@ -133,7 +133,7 @@ fun ReaderScreen(
     var pdfTotalPages by remember(bookId) { mutableIntStateOf(1) }
     var pdfZoom by remember(bookId) { mutableFloatStateOf(1f) }
     var pdfBitmap by remember(bookId) { mutableStateOf<Bitmap?>(null) }
-    var initializedPosition by remember(bookId) { mutableStateOf(false) }
+    var pendingScrollParagraph by remember(bookId) { mutableIntStateOf(-1) }
 
     var controlsVisible by remember { mutableStateOf(true) }
     var showAppearanceSheet by remember { mutableStateOf(false) }
@@ -190,21 +190,25 @@ fun ReaderScreen(
         }
     }
 
-    // Load book content
-    LaunchedEffect(bookState?.id, bookState?.filePath) {
-        val book = bookState ?: return@LaunchedEffect
-        if (!initializedPosition) {
-            currentChapterIndex = book.currentChapterIndex.coerceAtLeast(0)
-            currentPdfPage = book.currentPageIndex.coerceAtLeast(0)
-            initializedPosition = true
-        }
-        if (parsedBook != null || pdfHolder != null) {
+    // Load book content directly from DB by bookId (never deadlocks on LazyListState!)
+    LaunchedEffect(bookId) {
+        isLoading = true
+        loadError = null
+        parsedBook = null
+        pdfHolder?.close()
+        pdfHolder = null
+        pendingScrollParagraph = -1
+
+        val book = repository.getBook(bookId)
+        if (book == null) {
+            loadError = "Книга не найдена в библиотеке."
             isLoading = false
             return@LaunchedEffect
         }
 
-        isLoading = true
-        loadError = null
+        currentChapterIndex = book.currentChapterIndex.coerceAtLeast(0)
+        currentPdfPage = book.currentPageIndex.coerceAtLeast(0)
+
         if (book.bookFormat == BookFormat.PDF) {
             runCatching {
                 val holder = PdfDocumentHolder(File(book.filePath))
@@ -218,16 +222,27 @@ fun ReaderScreen(
             repository.loadParsedTextBook(book)
                 .onSuccess { parsed ->
                     parsedBook = parsed
-                    val safeChapter = book.currentChapterIndex.coerceIn(0, parsed.chapters.lastIndex)
+                    val safeChapter = book.currentChapterIndex.coerceIn(0, (parsed.chapters.size - 1).coerceAtLeast(0))
                     currentChapterIndex = safeChapter
                     val safeParagraph = book.currentParagraphIndex.coerceAtLeast(0)
-                    listState.scrollToItem(safeParagraph)
+                    if (safeParagraph > 0) {
+                        pendingScrollParagraph = safeParagraph + 1
+                    }
                 }
                 .onFailure { err ->
                     loadError = err.message ?: "Не удалось открыть книгу."
                 }
         }
         isLoading = false
+    }
+
+    // Scroll to saved paragraph ONLY AFTER LazyColumn is visible (!isLoading)
+    LaunchedEffect(isLoading, parsedBook, pendingScrollParagraph) {
+        if (!isLoading && parsedBook != null && pendingScrollParagraph > 0) {
+            val target = pendingScrollParagraph
+            pendingScrollParagraph = -1
+            runCatching { listState.scrollToItem(target) }
+        }
     }
 
     // Render current PDF page when page or zoom changes

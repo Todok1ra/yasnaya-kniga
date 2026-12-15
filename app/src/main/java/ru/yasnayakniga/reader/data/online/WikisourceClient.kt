@@ -9,27 +9,35 @@ object WikisourceClient {
 
     private const val API_URL = "https://ru.wikisource.org/w/api.php"
 
+    private val encyclopedicPrefixes = listOf(
+        "ЭСБЕ/", "МЭСБЕ/", "Лентапедия/", "БСЭ1/", "ВЭ/", "РБС/",
+        "НЭС/", "ТСД/", "БЭАН/", "ПБЭ/", "ЕЭБЕ/", "Словарь "
+    )
+
     fun search(query: String, limit: Int = 12): List<OnlineBookItem> {
         val trimmed = query.trim().ifBlank { "Чехов" }
         val encoded = URLEncoder.encode(trimmed, "UTF-8")
-        val url = "$API_URL?action=query&list=search&srsearch=$encoded&srnamespace=0&srlimit=$limit&format=json"
+        // Fetch extra items so filtering out encyclopedia stubs still leaves plenty of real books
+        val fetchLimit = (limit * 2).coerceAtMost(30)
+        val url = "$API_URL?action=query&list=search&srsearch=$encoded&srnamespace=0&srlimit=$fetchLimit&format=json"
         val json = JSONObject(HttpHelper.getString(url, Charsets.UTF_8))
         val searchArr = json.optJSONObject("query")?.optJSONArray("search") ?: return emptyList()
 
         val results = mutableListOf<OnlineBookItem>()
         for (i in 0 until searchArr.length()) {
+            if (results.size >= limit) break
             val obj = searchArr.getJSONObject(i)
             val rawTitle = obj.optString("title").trim()
             val pageId = obj.optLong("pageid", -1L)
             val wordCount = obj.optInt("wordcount", 0)
             if (rawTitle.isBlank() || pageId <= 0L) continue
-            // Skip tiny stub/disambiguation pages if better ones exist
-            if (wordCount in 1..40) continue
+            if (encyclopedicPrefixes.any { rawTitle.startsWith(it, ignoreCase = true) }) continue
+            if (rawTitle.contains("/ДО", ignoreCase = false)) continue // skip pre-reform orthography duplicates
 
             val (cleanTitle, extractedAuthor) = parseTitleAndAuthor(rawTitle)
             val snippet = stripHtml(obj.optString("snippet"))
             val desc = buildString {
-                if (wordCount > 0) append("Объём: ~$wordCount слов. ")
+                if (wordCount > 120) append("Объём: ~$wordCount слов. ")
                 if (snippet.isNotBlank()) append(snippet)
             }.trim()
 
@@ -40,9 +48,10 @@ object WikisourceClient {
                     author = extractedAuthor,
                     source = OnlineLibrarySource.WIKISOURCE,
                     formatLabel = "FB2",
-                    description = desc,
+                    description = desc.ifBlank { "Русская Викитека (ru.wikisource.org)" },
                     downloadUrl = "$API_URL?action=parse&pageid=$pageId&prop=text&format=json",
-                    pageId = pageId
+                    pageId = pageId,
+                    rawSourceTitle = rawTitle
                 )
             )
         }
@@ -51,21 +60,67 @@ object WikisourceClient {
 
     fun downloadAsFb2(item: OnlineBookItem): ByteArray {
         val pageId = item.pageId ?: throw IllegalArgumentException("Не указан pageId для Викитеки")
-        val url = "$API_URL?action=parse&pageid=$pageId&prop=text&format=json"
-        val json = JSONObject(HttpHelper.getString(url, Charsets.UTF_8))
-        val html = json.optJSONObject("parse")
-            ?.optJSONObject("text")
-            ?.optString("*")
-            .orEmpty()
+        val mainHtml = fetchPageHtmlById(pageId)
+        var chapters = parseWikisourceHtml(mainHtml, item.title)
 
-        val chapters = parseWikisourceHtml(html, item.title)
+        val totalTextChars = chapters.sumOf { ch -> ch.paragraphs.sumOf { it.length } }
+        // If this Wikisource page is a Table-of-Contents hub for a multi-chapter novel
+        // (e.g. "Преступление и наказание (Достоевский)"), automatically fetch its chapter subpages!
+        if (totalTextChars < 900 && !item.rawSourceTitle.isNullOrBlank()) {
+            val subpageChapters = fetchSubpagesAsChapters(item.rawSourceTitle)
+            if (subpageChapters.isNotEmpty()) {
+                chapters = subpageChapters
+            }
+        }
+
         val fb2Xml = Fb2Builder.buildFb2Xml(
             title = item.title,
             author = item.author,
-            annotation = "Загружено из Русской Викитеки (ru.wikisource.org).",
+            annotation = "Загружено бесплатно из Русской Викитеки (ru.wikisource.org).",
             chapters = chapters
         )
         return fb2Xml.toByteArray(Charsets.UTF_8)
+    }
+
+    private fun fetchSubpagesAsChapters(parentTitle: String): List<BookChapter> {
+        val prefix = URLEncoder.encode("$parentTitle/", "UTF-8")
+        val url = "$API_URL?action=query&list=allpages&apprefix=$prefix&apnamespace=0&aplimit=30&format=json"
+        val json = runCatching { JSONObject(HttpHelper.getString(url, Charsets.UTF_8)) }.getOrNull()
+            ?: return emptyList()
+        val pagesArr = json.optJSONObject("query")?.optJSONArray("allpages") ?: return emptyList()
+
+        val chapters = mutableListOf<BookChapter>()
+        val maxSubpages = minOf(pagesArr.length(), 25)
+        for (i in 0 until maxSubpages) {
+            val pageObj = pagesArr.getJSONObject(i)
+            val subId = pageObj.optLong("pageid", -1L)
+            val subFullTitle = pageObj.optString("title")
+            if (subId <= 0L || subFullTitle.contains("/ДО")) continue
+
+            val subTitle = subFullTitle.removePrefix("$parentTitle/").replace("/", " — ").trim()
+            val html = runCatching { fetchPageHtmlById(subId) }.getOrNull() ?: continue
+            val parsedSub = parseWikisourceHtml(html, subTitle)
+            val allParagraphs = parsedSub.flatMap { it.paragraphs }.filter { it.length >= 2 }
+            if (allParagraphs.size >= 2) {
+                chapters.add(
+                    BookChapter(
+                        index = chapters.size,
+                        title = subTitle.ifBlank { "Глава ${chapters.size + 1}" },
+                        paragraphs = allParagraphs
+                    )
+                )
+            }
+        }
+        return chapters
+    }
+
+    private fun fetchPageHtmlById(pageId: Long): String {
+        val url = "$API_URL?action=parse&pageid=$pageId&prop=text&format=json"
+        val json = JSONObject(HttpHelper.getString(url, Charsets.UTF_8))
+        return json.optJSONObject("parse")
+            ?.optJSONObject("text")
+            ?.optString("*")
+            .orEmpty()
     }
 
     internal fun parseTitleAndAuthor(rawTitle: String): Pair<String, String> {
@@ -84,8 +139,7 @@ object WikisourceClient {
             return listOf(BookChapter(0, fallbackTitle, listOf("Текст не найден.")))
         }
 
-        // Remove scripts, styles, edit links, navigation headers, tables of metadata
-        var cleaned = html
+        val cleaned = html
             .replace(Regex("<script[^>]*>.*?</script>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
             .replace(Regex("<style[^>]*>.*?</style>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
             .replace(Regex("<table[^>]*>.*?</table>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
@@ -93,7 +147,6 @@ object WikisourceClient {
             .replace(Regex("<span[^>]*class=\"mw-editsection\"[^>]*>.*?</span>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
             .replace(Regex("<div[^>]*class=\"[^\"]*(?:ws-header|ws-noexport|noprint|toc|catlinks|navbox)[^\"]*\"[^>]*>.*?</div>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
 
-        // Split by h2/h3 chapter headers
         val headingRegex = Regex("<h[23][^>]*>(.*?)</h[23]>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         val matches = headingRegex.findAll(cleaned).toList()
 
@@ -145,7 +198,7 @@ object WikisourceClient {
                     index = 0,
                     title = fallbackTitle,
                     paragraphs = fallbackText.ifEmpty {
-                        listOf("Эта страница Викитеки является оглавлением. Попробуйте открыть конкретную часть произведения через поиск.")
+                        listOf("Не удалось извлечь текст с этой страницы Викитеки.")
                     }
                 )
             )

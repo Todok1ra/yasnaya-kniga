@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import ru.yasnayakniga.reader.data.model.BookEntity
 import ru.yasnayakniga.reader.data.model.OpdsCatalogEntity
+import ru.yasnayakniga.reader.data.online.FreeBookGenre
 import ru.yasnayakniga.reader.data.online.OnlineBookItem
 import ru.yasnayakniga.reader.data.online.OnlineCatalogRepository
 import ru.yasnayakniga.reader.data.online.OnlineLibrarySource
@@ -27,6 +28,7 @@ import ru.yasnayakniga.reader.data.repository.LibraryRepository
 data class OnlineSearchUiState(
     val query: String = "",
     val selectedSource: OnlineLibrarySource? = null,
+    val selectedGenre: FreeBookGenre? = null,
     val isSearching: Boolean = false,
     val hasSearchedOnce: Boolean = false,
     val results: List<OnlineBookItem> = emptyList(),
@@ -100,13 +102,38 @@ class MainViewModel(
     }
 
     fun selectOnlineSource(source: OnlineLibrarySource?) {
-        _onlineState.update { it.copy(selectedSource = source) }
+        _onlineState.update { it.copy(selectedSource = source, selectedGenre = null) }
         searchOnline()
     }
 
     fun quickSearchAuthor(author: String) {
-        _onlineState.update { it.copy(query = author) }
+        _onlineState.update { it.copy(query = author, selectedGenre = null) }
         searchOnline()
+    }
+
+    fun selectFreeGenre(genre: FreeBookGenre) {
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            _onlineState.update {
+                it.copy(
+                    selectedGenre = genre,
+                    query = "",
+                    isSearching = true,
+                    sourceErrors = emptyMap(),
+                    message = null,
+                    lastDownloadedBookId = null
+                )
+            }
+            val response = onlineCatalogRepository.browseGenre(genre)
+            _onlineState.update {
+                it.copy(
+                    isSearching = false,
+                    hasSearchedOnce = true,
+                    results = response.items,
+                    sourceErrors = response.sourceErrors
+                )
+            }
+        }
     }
 
     fun searchOnline() {
@@ -115,6 +142,7 @@ class MainViewModel(
         searchJob = viewModelScope.launch {
             _onlineState.update {
                 it.copy(
+                    selectedGenre = null,
                     isSearching = true,
                     sourceErrors = emptyMap(),
                     message = null,
