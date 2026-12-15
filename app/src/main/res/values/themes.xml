@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.YasnayaKniga" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F7F1E3</item>
+        <item name="android:statusBarColor">#F7F1E3</item>
+        <item name="android:navigationBarColor">#F7F1E3</item>
+    </style>
+</resources>
