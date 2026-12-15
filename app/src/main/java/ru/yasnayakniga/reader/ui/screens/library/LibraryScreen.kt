@@ -201,7 +201,7 @@ fun LibraryScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Викитека, iLibrary, Lib.ru, Гутенберг — без VPN",
+                            text = "6 бесплатных библиотек без VPN (Lib.ru, Архив, Викитека…)",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
                         )

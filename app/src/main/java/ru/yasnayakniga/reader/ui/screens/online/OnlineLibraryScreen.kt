@@ -71,15 +71,17 @@ import ru.yasnayakniga.reader.ui.theme.LocalComfortTokens
 import java.net.URLEncoder
 
 private val quickClassicAuthors = listOf(
+    "Шукшин",
+    "Булгаков",
+    "Стругацкие",
     "Чехов",
     "Пушкин",
     "Толстой",
-    "Достоевский",
-    "Гоголь",
-    "Тургенев",
-    "Бунин",
-    "Куприн",
-    "Бажов"
+    "Паустовский",
+    "Агата Кристи",
+    "Джек Лондон",
+    "Ремарк",
+    "Сказки"
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -143,7 +145,7 @@ fun OnlineLibraryScreen(
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = "Открытые библиотеки без VPN, свои OPDS-каталоги и поиск по всему интернету",
+                        text = "6 бесплатных библиотек без VPN — книги скачиваются и читаются прямо здесь, без покупок",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -332,9 +334,9 @@ fun OnlineLibraryScreen(
                 val sourceHint = state.selectedSource?.let {
                     "${it.displayName} — ${it.description}"
                 } ?: buildString {
-                    append("Поиск по открытым библиотекам: iLibrary, Русская Викитека, Библиотека Мошкова (az.lib.ru), Проект «Гутенберг»")
+                    append("Поиск сразу по 6 бесплатным библиотекам: Lib.ru (проза, детективы, фантастика), iLibrary, Русская Викитека, Интернет-Архив, Az.Lib.ru и Гутенберг")
                     if (opdsCatalogs.isNotEmpty()) {
-                        append(" и вашим OPDS-каталогам (${opdsCatalogs.size})")
+                        append(" + ваши OPDS (${opdsCatalogs.size})")
                     }
                     append(".")
                 }
@@ -432,11 +434,11 @@ fun OnlineLibraryScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "В открытых классических библиотеках не нашлось",
+                            text = "В 6 встроенных библиотеках эта книга не нашлась",
                             style = MaterialTheme.typography.titleLarge
                         )
                         Text(
-                            text = "Современные книги и новинки часто находятся на Литрес, Author.Today или в ваших OPDS-каталогах. Вы можете найти книгу ниже в один клик!",
+                            text = "Попробуйте ввести только фамилию автора или одно главное слово из названия — либо нажмите одну из кнопок бесплатного поиска ниже.",
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -511,8 +513,8 @@ private fun ExternalWebSearchCard(
     }
     val yandexEncoded = remember(trimmed) {
         URLEncoder.encode(
-            if (trimmed.isBlank()) "скачать книги fb2 epub бесплатно"
-            else "$trimmed книга fb2 epub",
+            if (trimmed.isBlank()) "читать книги бесплатно скачать fb2 epub"
+            else "$trimmed читать бесплатно скачать fb2 epub",
             "UTF-8"
         )
     }
@@ -532,20 +534,20 @@ private fun ExternalWebSearchCard(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = if (trimmed.isBlank()) "Ищете современную книгу или новинку?"
-                else "Искать «$trimmed» в других каталогах",
+                text = if (trimmed.isBlank()) "Ещё бесплатные книги (если не нашлось выше)"
+                else "Искать «$trimmed» только БЕСПЛАТНО",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "Эти сайты работают в России без VPN. После скачивания файла (FB2, EPUB, TXT или PDF) просто нажмите на него — или нажмите «Сканировать Загрузки».",
+                text = "Кнопки ниже открывают только бесплатные разделы (без покупки) и работают в России без VPN. Скачанный файл FB2/EPUB/TXT/PDF откроется прямо в «Ясной Книге».",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.88f)
             )
 
             Button(
-                onClick = { onOpenUrl("https://www.litres.ru/search/?q=$encoded") },
+                onClick = { onOpenUrl("https://author.today/search?category=works&q=$encoded&eg=free") },
                 shape = RoundedCornerShape(tokens.buttonCornerRadius),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -553,11 +555,11 @@ private fun ExternalWebSearchCard(
             ) {
                 Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Найти на Литрес (litres.ru)", fontWeight = FontWeight.Bold)
+                Text("Author.Today — только бесплатные", fontWeight = FontWeight.Bold)
             }
 
             OutlinedButton(
-                onClick = { onOpenUrl("https://author.today/search?category=works&q=$encoded") },
+                onClick = { onOpenUrl("https://litmarket.ru/search?q=$encoded&price=free") },
                 shape = RoundedCornerShape(tokens.buttonCornerRadius),
                 border = BorderStroke(tokens.cardBorderWidth, tokens.cardBorderColor),
                 modifier = Modifier
@@ -566,7 +568,20 @@ private fun ExternalWebSearchCard(
             ) {
                 Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Найти на Author.Today (современные книги)")
+                Text("Литмаркет — только бесплатные")
+            }
+
+            OutlinedButton(
+                onClick = { onOpenUrl("https://www.litres.ru/search/?q=$encoded&price=free") },
+                shape = RoundedCornerShape(tokens.buttonCornerRadius),
+                border = BorderStroke(tokens.cardBorderWidth, tokens.cardBorderColor),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Литрес — только бесплатный раздел")
             }
 
             OutlinedButton(
@@ -579,7 +594,7 @@ private fun ExternalWebSearchCard(
             ) {
                 Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Найти книгу в Яндексе (весь интернет)")
+                Text("Яндекс — найти бесплатный FB2 / EPUB")
             }
 
             TextButton(

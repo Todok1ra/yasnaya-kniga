@@ -129,4 +129,28 @@ class OnlineClientsTest {
         val fb2Bytes = "<?xml version=\"1.0\"?><FictionBook>".toByteArray()
         assertEquals(BookFormat.FB2, OpdsClient.detectFormatFromLinkOrBytes("https://example.org/get?id=6", fb2Bytes))
     }
+
+    @Test
+    fun `normalizes LibRu relative paths and encodes KOI8-R search queries`() {
+        assertEquals("/SHUKSHIN/", LibRuMainClient.normalizeLibPath("/PROZA/../SHUKSHIN/"))
+        assertEquals("/PROZA/ABRAMOW/dom.txt", LibRuMainClient.normalizeLibPath("/PROZA/ABRAMOW/dom.txt"))
+
+        val encoded = LibRuMainClient.encodeKoi8Url("Шукшин")
+        assertTrue(encoded.startsWith("%"))
+        assertTrue(encoded.length >= 18)
+    }
+
+    @Test
+    fun `parses direct txt results from LibRu GrepSearch HTML`() {
+        val sampleHtml = """
+            <ul>
+              <li><a href=/PROZA/ABRAMOW/abramov_dom.txt>Федор Абрамов. Дом</a>
+              <li><a href=/PROZA/SHUKSHIN/kalina.txt>Калина красная</a>
+            </ul>
+        """.trimIndent()
+        val items = LibRuMainClient.parseGrepSearchAndResolve(sampleHtml, "Абрамов", 5)
+        assertEquals(2, items.size)
+        assertEquals("http://lib.ru/PROZA/ABRAMOW/abramov_dom.txt", items[0].downloadUrl)
+        assertEquals("Lib.ru", items[0].sourceBadge)
+    }
 }

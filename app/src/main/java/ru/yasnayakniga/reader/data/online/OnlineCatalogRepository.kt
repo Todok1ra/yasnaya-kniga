@@ -48,8 +48,10 @@ class OnlineCatalogRepository(
 
         val builtInSources = when (selectedSource) {
             null -> listOf(
+                OnlineLibrarySource.LIB_RU_MAIN,
                 OnlineLibrarySource.ILIBRARY,
                 OnlineLibrarySource.WIKISOURCE,
+                OnlineLibrarySource.ARCHIVE_ORG,
                 OnlineLibrarySource.AZ_LIB_RU,
                 OnlineLibrarySource.GUTENBERG
             )
@@ -63,15 +65,17 @@ class OnlineCatalogRepository(
             emptyList()
         }
 
-        val perSourceLimit = if (selectedSource != null) 16 else 6
+        val perSourceLimit = if (selectedSource != null) 16 else 5
 
         val jobsResults = supervisorScope {
             val builtInJobs = builtInSources.map { source ->
                 async {
                     try {
                         val items = when (source) {
+                            OnlineLibrarySource.LIB_RU_MAIN -> LibRuMainClient.search(query, perSourceLimit)
                             OnlineLibrarySource.WIKISOURCE -> WikisourceClient.search(query, perSourceLimit)
                             OnlineLibrarySource.ILIBRARY -> ILibraryClient.search(query, perSourceLimit)
+                            OnlineLibrarySource.ARCHIVE_ORG -> ArchiveOrgClient.search(query, perSourceLimit)
                             OnlineLibrarySource.AZ_LIB_RU -> AzLibRuClient.search(query, perSourceLimit)
                             OnlineLibrarySource.GUTENBERG -> GutenbergClient.search(query, perSourceLimit)
                             OnlineLibrarySource.OPDS_CUSTOM -> emptyList()
@@ -119,8 +123,10 @@ class OnlineCatalogRepository(
     suspend fun downloadAndAddToLibrary(item: OnlineBookItem): Result<BookEntity> = withContext(Dispatchers.IO) {
         runCatching {
             val (bytes, format) = when (item.source) {
+                OnlineLibrarySource.LIB_RU_MAIN -> LibRuMainClient.downloadAsFb2(item) to BookFormat.FB2
                 OnlineLibrarySource.WIKISOURCE -> WikisourceClient.downloadAsFb2(item) to BookFormat.FB2
                 OnlineLibrarySource.ILIBRARY -> ILibraryClient.downloadAsFb2(item) to BookFormat.FB2
+                OnlineLibrarySource.ARCHIVE_ORG -> ArchiveOrgClient.downloadBook(item)
                 OnlineLibrarySource.AZ_LIB_RU -> AzLibRuClient.downloadAsFb2(item) to BookFormat.FB2
                 OnlineLibrarySource.GUTENBERG -> GutenbergClient.downloadBytes(item)
                 OnlineLibrarySource.OPDS_CUSTOM -> {
@@ -155,7 +161,6 @@ class OnlineCatalogRepository(
                 throw IllegalArgumentException("Введите полную ссылку на файл книги (FB2, EPUB, TXT или PDF).")
             }
 
-            // Support pasting ilibrary.ru or az.lib.ru book page URLs directly too!
             if (url.contains("ilibrary.ru/text/", ignoreCase = true)) {
                 val item = OnlineBookItem(
                     id = "direct_ilib_${url.hashCode()}",
@@ -170,9 +175,20 @@ class OnlineCatalogRepository(
             if (url.contains("az.lib.ru/", ignoreCase = true) && url.endsWith(".shtml", ignoreCase = true)) {
                 val item = OnlineBookItem(
                     id = "direct_az_${url.hashCode()}",
-                    title = "Книга с Lib.ru",
+                    title = "Книга с Az.Lib.ru",
                     author = "Библиотека Мошкова",
                     source = OnlineLibrarySource.AZ_LIB_RU,
+                    formatLabel = "FB2",
+                    downloadUrl = url
+                )
+                return@runCatching downloadAndAddToLibrary(item).getOrThrow()
+            }
+            if (url.contains("lib.ru/", ignoreCase = true) && url.endsWith(".txt", ignoreCase = true)) {
+                val item = OnlineBookItem(
+                    id = "direct_libru_${url.hashCode()}",
+                    title = "Книга с Lib.ru",
+                    author = "Библиотека Мошкова",
+                    source = OnlineLibrarySource.LIB_RU_MAIN,
                     formatLabel = "FB2",
                     downloadUrl = url
                 )
